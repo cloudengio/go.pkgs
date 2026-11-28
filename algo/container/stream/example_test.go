@@ -116,3 +116,27 @@ func ExampleMap() {
 	// C
 	// D
 }
+
+// ExampleNewIndexedScanner fetches the numbered pages of an API concurrently,
+// returning the items in order.
+func ExampleNewIndexedScanner() {
+	ctx := context.Background()
+	pages := [][]string{{"a", "b"}, {"c", "d"}, {"e"}}
+	page := func(_ context.Context, seq int, items []string) (int, bool, error) {
+		if seq >= len(pages) {
+			return 0, true, nil
+		}
+		return copy(items, pages[seq]), false, nil // typically a remote call.
+	}
+	sc := stream.NewIndexedScanner(page, stream.WithConcurrency(2), stream.WithBatchSize(2))
+	defer sc.Close()
+	for sc.Scan(ctx) {
+		fmt.Println(sc.Data())
+	}
+	// Output:
+	// a
+	// b
+	// c
+	// d
+	// e
+}

@@ -115,6 +115,8 @@ type Scanner[T any] struct {
 	data    T
 	err     error
 
+	popat PopAt[T] // set for an indexed Scanner, in which case popn calls it sequentially.
+
 	closers []io.Closer // closed by Close, once prefetching has stopped.
 }
 
@@ -238,6 +240,11 @@ func (s *Scanner[T]) fetch(ctx context.Context) (batch[T], bool) {
 // call calls the PopN, validating what it returns.
 func (s *Scanner[T]) call(ctx context.Context, buf []T) batch[T] {
 	n, empty, err := s.popn(ctx, buf)
+	return checkBatch(buf, n, empty, err)
+}
+
+// checkBatch validates the result of a PopN or PopAt.
+func checkBatch[T any](buf []T, n int, empty bool, err error) batch[T] {
 	if n < 0 || n > len(buf) {
 		return batch[T]{err: fmt.Errorf("stream: PopN returned %d items for a request for %d", n, len(buf)), last: true}
 	}
@@ -259,6 +266,10 @@ func (s *Scanner[T]) start(ctx context.Context) {
 	s.out = make(chan batch[T], buffers)
 	for range buffers {
 		s.reqs <- request[T]{ctx, make([]T, s.opts.batchSize)}
+	}
+	if s.popat != nil {
+		s.startIndexed(buffers)
+		return
 	}
 	s.wg.Add(1)
 	go s.prefetch()

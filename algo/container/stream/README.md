@@ -83,6 +83,20 @@ Pop returns the next item of a stream. The item is only valid if empty is
 false and err is nil; empty is true when the stream has no more items.
 
 
+### Type PopAt
+```go
+type PopAt[T any] func(ctx context.Context, seq int, items []T) (n int, empty bool, err error)
+```
+PopAt fills items, from the start, with batch seq of a stream, where seq
+counts from zero, and is otherwise as per PopN. Unlike a PopN it may be
+called concurrently, for different values of seq, and must therefore be able
+to fetch any batch without the result of the previous one, as is the case
+for pages numbered by the API, offsets or the blocks of a file. For a seq
+that is at or beyond the end of the stream it should return no items with
+empty set, without doing any real work, since calls are made speculatively,
+ahead of knowing where the stream ends.
+
+
 ### Type PopN
 ```go
 type PopN[T any] func(ctx context.Context, items []T) (n int, empty bool, err error)
@@ -154,6 +168,25 @@ The context passed to fn is that of the Scan that requested the batch.
 WithBatchSize and WithPrefetch apply to the Scanner returned and the batch
 size should be several times the concurrency, since the calls to fn for one
 batch complete before the next batch is started.
+
+
+```go
+func NewIndexedScanner[T any](popat PopAt[T], opts ...Option) *Scanner[T]
+```
+NewIndexedScanner returns a Scanner for the stream implemented by popat
+that calls it WithConcurrency at a time, and returns the batches in the
+order of seq. WithPrefetch bounds how far ahead of the batch being consumed
+calls are made, and so the number of batches held in memory; it is raised
+to the concurrency if it is lower. With a prefetch of zero popat is called
+sequentially, by Scan.
+
+If a batch ends the stream, with empty or an error, then the results for
+later batches are discarded and the calls for them cancelled. If several
+calls fail, the error of the lowest seq, rather than the first to fail,
+is returned.
+
+As per NewScanner, Close must be called if the Scanner is not used to the
+end, and the context passed to Scan is used for the calls it initiates.
 
 
 ```go
