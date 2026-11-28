@@ -18,7 +18,8 @@ const (
 	DefaultBatchSize = 64
 	// DefaultPrefetch is the number of batches fetched ahead of their use.
 	DefaultPrefetch = 2
-	// DefaultConcurrency is the number of concurrent calls made by Map.
+	// DefaultConcurrency is the number of concurrent calls made by Map and
+	// NewIndexedScanner.
 	DefaultConcurrency = 4
 )
 
@@ -42,14 +43,14 @@ func newOptions(opts []Option) options {
 	return o
 }
 
-// WithConcurrency sets the number of concurrent calls to the function
-// that Map makes, DefaultConcurrency if n is less than one. It has no effect
-// on other Scanners.
+// WithConcurrency sets the number of concurrent calls made by Map and
+// NewIndexedScanner, DefaultConcurrency if n is less than one. It has no
+// effect on other Scanners.
 func WithConcurrency(n int) Option {
 	return func(o *options) { o.concurrency = n }
 }
 
-// Option represents an option for NewScanner, Iter and Map.
+// Option represents an option for NewScanner, NewIndexedScanner, Iter and Map.
 type Option func(*options)
 
 // WithBatchSize sets the number of items requested from a PopN at a time,
