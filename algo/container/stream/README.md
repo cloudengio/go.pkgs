@@ -12,13 +12,15 @@ items in batches, optionally ahead of their consumption, so that the
 implementation need only say how to obtain the next items.
 
 ## Constants
-### DefaultBatchSize, DefaultPrefetch
+### DefaultBatchSize, DefaultPrefetch, DefaultConcurrency
 ```go
 const (
 	// DefaultBatchSize is the number of items requested from a PopN at a time.
 	DefaultBatchSize = 64
 	// DefaultPrefetch is the number of batches fetched ahead of their use.
 	DefaultPrefetch = 2
+	// DefaultConcurrency is the number of concurrent calls made by Map.
+	DefaultConcurrency = 4
 )
 ```
 
@@ -42,7 +44,7 @@ whether or not it was run to the end.
 ```go
 type Option func(*options)
 ```
-Option represents an option for NewScanner and Iter.
+Option represents an option for NewScanner, Iter and Map.
 
 ### Functions
 
@@ -51,6 +53,14 @@ func WithBatchSize(n int) Option
 ```
 WithBatchSize sets the number of items requested from a PopN at a time,
 DefaultBatchSize if n is less than one.
+
+
+```go
+func WithConcurrency(n int) Option
+```
+WithConcurrency sets the number of concurrent calls to the function that Map
+makes, DefaultConcurrency if n is less than one. It has no effect on other
+Scanners.
 
 
 ```go
@@ -73,6 +83,20 @@ Pop returns the next item of a stream. The item is only valid if empty is
 false and err is nil; empty is true when the stream has no more items.
 
 
+### Type PopAt
+```go
+type PopAt[T any] func(ctx context.Context, seq int, items []T) (n int, empty bool, err error)
+```
+PopAt fills items, from the start, with batch seq of a stream, where seq
+counts from zero, and is otherwise as per PopN. Unlike a PopN it may be
+called concurrently, for different values of seq, and must therefore be able
+to fetch any batch without the result of the previous one, as is the case
+for pages numbered by the API, offsets or the blocks of a file. For a seq
+that is at or beyond the end of the stream it should return no items with
+empty set, without doing any real work, since calls are made speculatively,
+ahead of knowing where the stream ends.
+
+
 ### Type PopN
 ```go
 type PopN[T any] func(ctx context.Context, items []T) (n int, empty bool, err error)
@@ -84,6 +108,8 @@ an implementation that finds the end of the stream whilst filling items
 need not be called again. A PopN must make progress: it must not return
 zero items, with empty false and no error, since that is a stream that never
 ends. If err is not nil the n items are still valid, but the stream is over.
+ctx is only valid for the duration of the call: it must not be retained,
+or used to start work that outlives the call.
 
 ### Functions
 
@@ -116,6 +142,52 @@ Scanner iterates over the items of a stream, in the manner of bufio.Scanner:
 A Scanner is not safe for concurrent use.
 
 ### Functions
+
+```go
+func FromSlice[T any](s []T, opts ...Option) *Scanner[T]
+```
+FromSlice returns a Scanner for the items of s, for use as the input to Map.
+The slice is read, never modified, and must not be changed whilst the
+Scanner is in use. There is no prefetching, since there is nothing to wait
+for, and so no need to Close the Scanner unless it is used with Map.
+
+
+```go
+func Map[K, V any](in *Scanner[K], fn func(context.Context, K) (V, error), opts ...Option) *Scanner[V]
+```
+Map returns a Scanner for the stream obtained by calling fn on each of
+the items of in, which is typically a listing of the things to be fetched
+or processed by fn. fn is called concurrently, WithConcurrency at a time,
+but the results are returned in the order of the items of in. in is consumed
+by the Scanner returned, which closes it when closed or once the stream has
+ended; it must not otherwise be used.
+
+If fn returns an error the stream ends with that error, after the results
+for the items that preceded it; fn is not called for any item after it.
+The context passed to fn is that of the Scan that requested the batch.
+WithBatchSize and WithPrefetch apply to the Scanner returned and the batch
+size should be several times the concurrency, since the calls to fn for one
+batch complete before the next batch is started.
+
+
+```go
+func NewIndexedScanner[T any](popat PopAt[T], opts ...Option) *Scanner[T]
+```
+NewIndexedScanner returns a Scanner for the stream implemented by popat
+that calls it WithConcurrency at a time, and returns the batches in the
+order of seq. WithPrefetch bounds how far ahead of the batch being consumed
+calls are made, and so the number of batches held in memory; it is raised
+to the concurrency if it is lower. With a prefetch of zero popat is called
+sequentially, by Scan.
+
+If a batch ends the stream, with empty or an error, then the results for
+later batches are discarded and the calls for them cancelled. If several
+calls fail, the error of the lowest seq, rather than the first to fail,
+is returned.
+
+As per NewScanner, Close must be called if the Scanner is not used to the
+end, and the context passed to Scan is used for the calls it initiates.
+
 
 ```go
 func NewScanner[T any](popn PopN[T], opts ...Option) *Scanner[T]

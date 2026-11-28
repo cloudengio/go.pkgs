@@ -438,3 +438,19 @@ func TestScannerPrefetchDepth(t *testing.T) {
 		sc.Close()
 	}
 }
+
+func TestFromSlice(t *testing.T) {
+	for _, n := range []int{0, 1, 63, 64, 65, 1000} {
+		in := seq(n)
+		orig := slices.Clone(in)
+		sc := stream.FromSlice(in, stream.WithBatchSize(7), stream.WithPrefetch(3))
+		got := scanAll(t.Context(), sc)
+		if err := sc.Err(); err != nil || !slices.Equal(got, orig) {
+			t.Errorf("n %v: got %v items, %v", n, len(got), err)
+		}
+		if !slices.Equal(in, orig) || len(in) != n {
+			t.Errorf("n %v: the slice was modified", n)
+		}
+		sc.Close()
+	}
+}

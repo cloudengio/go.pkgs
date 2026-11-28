@@ -23,6 +23,8 @@ type Pop[T any] func(ctx context.Context) (item T, empty bool, err error)
 // need not be called again. A PopN must make progress: it must not return zero
 // items, with empty false and no error, since that is a stream that never ends.
 // If err is not nil the n items are still valid, but the stream is over.
+// ctx is only valid for the duration of the call: it must not be retained, or
+// used to start work that outlives the call.
 type PopN[T any] func(ctx context.Context, items []T) (n int, empty bool, err error)
 
 // PopNFrom returns a PopN that is implemented using pop, for streams that
@@ -38,4 +40,18 @@ func PopNFrom[T any](pop Pop[T]) PopN[T] {
 		}
 		return len(items), false, nil
 	}
+}
+
+// FromSlice returns a Scanner for the items of s, for use as the input to Map.
+// The slice is read, never modified, and must not be changed whilst the
+// Scanner is in use. There is no prefetching, since there is nothing to wait
+// for, and so no need to Close the Scanner unless it is used with Map.
+func FromSlice[T any](s []T, opts ...Option) *Scanner[T] {
+	pos := 0
+	popn := func(_ context.Context, items []T) (int, bool, error) {
+		n := copy(items, s[pos:])
+		pos += n
+		return n, pos >= len(s), nil
+	}
+	return NewScanner(popn, append(opts, WithPrefetch(0))...)
 }

@@ -6,7 +6,9 @@ package stream
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"iter"
 	"sync"
 )
@@ -16,14 +18,39 @@ const (
 	DefaultBatchSize = 64
 	// DefaultPrefetch is the number of batches fetched ahead of their use.
 	DefaultPrefetch = 2
+	// DefaultConcurrency is the number of concurrent calls made by Map and
+	// NewIndexedScanner.
+	DefaultConcurrency = 4
 )
 
 type options struct {
-	batchSize int
-	prefetch  int
+	batchSize   int
+	prefetch    int
+	concurrency int
 }
 
-// Option represents an option for NewScanner and Iter.
+func newOptions(opts []Option) options {
+	o := options{batchSize: DefaultBatchSize, prefetch: DefaultPrefetch, concurrency: DefaultConcurrency}
+	for _, fn := range opts {
+		fn(&o)
+	}
+	if o.batchSize < 1 {
+		o.batchSize = DefaultBatchSize
+	}
+	if o.concurrency < 1 {
+		o.concurrency = DefaultConcurrency
+	}
+	return o
+}
+
+// WithConcurrency sets the number of concurrent calls made by Map and
+// NewIndexedScanner, DefaultConcurrency if n is less than one. It has no
+// effect on other Scanners.
+func WithConcurrency(n int) Option {
+	return func(o *options) { o.concurrency = n }
+}
+
+// Option represents an option for NewScanner, NewIndexedScanner, Iter and Map.
 type Option func(*options)
 
 // WithBatchSize sets the number of items requested from a PopN at a time,
@@ -88,6 +115,10 @@ type Scanner[T any] struct {
 	closed  bool
 	data    T
 	err     error
+
+	popat PopAt[T] // set for an indexed Scanner, in which case popn calls it sequentially.
+
+	closers []io.Closer // closed by Close, once prefetching has stopped.
 }
 
 // NewScanner returns a Scanner for the stream implemented by popn. The
@@ -95,13 +126,7 @@ type Scanner[T any] struct {
 // call to Scan, and runs until the stream is exhausted or Close is called.
 // Close must be called if the Scanner is not used to the end.
 func NewScanner[T any](popn PopN[T], opts ...Option) *Scanner[T] {
-	s := &Scanner[T]{popn: popn, opts: options{batchSize: DefaultBatchSize, prefetch: DefaultPrefetch}}
-	for _, fn := range opts {
-		fn(&s.opts)
-	}
-	if s.opts.batchSize < 1 {
-		s.opts.batchSize = DefaultBatchSize
-	}
+	s := &Scanner[T]{popn: popn, opts: newOptions(opts)}
 	s.quit, s.cancel = context.WithCancel(context.Background()) //nolint:gosec // cancel is called by finish and Close.
 	return s
 }
@@ -160,7 +185,12 @@ func (s *Scanner[T]) Close() error {
 	s.cancel()
 	s.wg.Wait()
 	s.cur, s.pos = nil, 0
-	return nil
+	var err error
+	for _, c := range s.closers {
+		err = errors.Join(err, c.Close())
+	}
+	s.closers = nil
+	return err
 }
 
 func (s *Scanner[T]) finish(err error) {
@@ -211,6 +241,11 @@ func (s *Scanner[T]) fetch(ctx context.Context) (batch[T], bool) {
 // call calls the PopN, validating what it returns.
 func (s *Scanner[T]) call(ctx context.Context, buf []T) batch[T] {
 	n, empty, err := s.popn(ctx, buf)
+	return checkBatch(buf, n, empty, err)
+}
+
+// checkBatch validates the result of a PopN or PopAt.
+func checkBatch[T any](buf []T, n int, empty bool, err error) batch[T] {
 	if n < 0 || n > len(buf) {
 		return batch[T]{err: fmt.Errorf("stream: PopN returned %d items for a request for %d", n, len(buf)), last: true}
 	}
@@ -232,6 +267,10 @@ func (s *Scanner[T]) start(ctx context.Context) {
 	s.out = make(chan batch[T], buffers)
 	for range buffers {
 		s.reqs <- request[T]{ctx, make([]T, s.opts.batchSize)}
+	}
+	if s.popat != nil {
+		s.startIndexed(buffers)
+		return
 	}
 	s.wg.Add(1)
 	go s.prefetch()

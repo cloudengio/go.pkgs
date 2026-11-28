@@ -7,6 +7,7 @@ package stream_test
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"cloudeng.io/algo/container/stream"
 )
@@ -95,4 +96,47 @@ func ExamplePopNFrom() {
 	// c.txt
 	// d.txt
 	// e.txt
+}
+
+// ExampleMap fetches the items of a stream concurrently, in order.
+func ExampleMap() {
+	ctx := context.Background()
+	names := stream.FromSlice([]string{"a", "b", "c", "d"})
+	fetch := func(_ context.Context, name string) (string, error) {
+		return strings.ToUpper(name), nil // typically a slow, remote call.
+	}
+	sc := stream.Map(names, fetch, stream.WithConcurrency(2), stream.WithBatchSize(4))
+	defer sc.Close()
+	for sc.Scan(ctx) {
+		fmt.Println(sc.Data())
+	}
+	// Output:
+	// A
+	// B
+	// C
+	// D
+}
+
+// ExampleNewIndexedScanner fetches the numbered pages of an API concurrently,
+// returning the items in order.
+func ExampleNewIndexedScanner() {
+	ctx := context.Background()
+	pages := [][]string{{"a", "b"}, {"c", "d"}, {"e"}}
+	page := func(_ context.Context, seq int, items []string) (int, bool, error) {
+		if seq >= len(pages) {
+			return 0, true, nil
+		}
+		return copy(items, pages[seq]), false, nil // typically a remote call.
+	}
+	sc := stream.NewIndexedScanner(page, stream.WithConcurrency(2), stream.WithBatchSize(2))
+	defer sc.Close()
+	for sc.Scan(ctx) {
+		fmt.Println(sc.Data())
+	}
+	// Output:
+	// a
+	// b
+	// c
+	// d
+	// e
 }
