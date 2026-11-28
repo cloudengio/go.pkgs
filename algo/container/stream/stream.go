@@ -41,3 +41,17 @@ func PopNFrom[T any](pop Pop[T]) PopN[T] {
 		return len(items), false, nil
 	}
 }
+
+// FromSlice returns a Scanner for the items of s, for use as the input to Map.
+// The slice is read, never modified, and must not be changed whilst the
+// Scanner is in use. There is no prefetching, since there is nothing to wait
+// for, and so no need to Close the Scanner unless it is used with Map.
+func FromSlice[T any](s []T, opts ...Option) *Scanner[T] {
+	pos := 0
+	popn := func(_ context.Context, items []T) (int, bool, error) {
+		n := copy(items, s[pos:])
+		pos += n
+		return n, pos >= len(s), nil
+	}
+	return NewScanner(popn, append(opts, WithPrefetch(0))...)
+}

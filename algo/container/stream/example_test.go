@@ -101,17 +101,7 @@ func ExamplePopNFrom() {
 // ExampleMap fetches the items of a stream concurrently, in order.
 func ExampleMap() {
 	ctx := context.Background()
-	names := stream.NewScanner(stream.PopNFrom(func() stream.Pop[string] {
-		list := []string{"a", "b", "c", "d"}
-		return func(context.Context) (string, bool, error) {
-			if len(list) == 0 {
-				return "", true, nil
-			}
-			n := list[0]
-			list = list[1:]
-			return n, false, nil
-		}
-	}()))
+	names := stream.FromSlice([]string{"a", "b", "c", "d"})
 	fetch := func(_ context.Context, name string) (string, error) {
 		return strings.ToUpper(name), nil // typically a slow, remote call.
 	}

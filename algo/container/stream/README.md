@@ -130,6 +130,15 @@ A Scanner is not safe for concurrent use.
 ### Functions
 
 ```go
+func FromSlice[T any](s []T, opts ...Option) *Scanner[T]
+```
+FromSlice returns a Scanner for the items of s, for use as the input to Map.
+The slice is read, never modified, and must not be changed whilst the
+Scanner is in use. There is no prefetching, since there is nothing to wait
+for, and so no need to Close the Scanner unless it is used with Map.
+
+
+```go
 func Map[K, V any](in *Scanner[K], fn func(context.Context, K) (V, error), opts ...Option) *Scanner[V]
 ```
 Map returns a Scanner for the stream obtained by calling fn on each of

@@ -201,3 +201,17 @@ func TestMapClose(t *testing.T) {
 		t.Errorf("Close returned before the input was closed")
 	}
 }
+
+func TestMapFromSlice(t *testing.T) {
+	sc := stream.Map(stream.FromSlice(seq(100)), double, stream.WithBatchSize(16))
+	defer sc.Close()
+	got := scanAll(t.Context(), sc)
+	for i, v := range got {
+		if v != i*2 {
+			t.Fatalf("item %v is %v", i, v)
+		}
+	}
+	if len(got) != 100 || sc.Err() != nil {
+		t.Errorf("got %v items, %v", len(got), sc.Err())
+	}
+}
