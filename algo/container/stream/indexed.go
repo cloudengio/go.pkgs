@@ -54,13 +54,11 @@ type future[T any] chan batch[T]
 // for the calls that are in flight are queued, in order, to the emitter.
 func (s *Scanner[T]) startIndexed(buffers int) {
 	order := make(chan future[T], buffers)
-	s.wg.Add(2)
-	go s.dispatch(order)
-	go s.emit(order)
+	s.wg.Go(func() { s.dispatch(order) })
+	s.wg.Go(func() { s.emit(order) })
 }
 
 func (s *Scanner[T]) dispatch(order chan<- future[T]) {
-	defer s.wg.Done()
 	sem := make(chan struct{}, s.opts.concurrency)
 	for seq := 0; ; seq++ {
 		var r request[T]
@@ -90,7 +88,6 @@ func (s *Scanner[T]) dispatch(order chan<- future[T]) {
 }
 
 func (s *Scanner[T]) emit(order <-chan future[T]) {
-	defer s.wg.Done()
 	defer close(s.out)
 	for {
 		var fut future[T]
