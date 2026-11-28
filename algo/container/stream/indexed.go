@@ -76,9 +76,7 @@ func (s *Scanner[T]) dispatch(order chan<- future[T]) {
 		}
 		fut := make(future[T], 1)
 		order <- fut // there is room: there is one future per buffer.
-		s.wg.Add(1)
-		go func() {
-			defer s.wg.Done()
+		s.wg.Go(func() {
 			// The call is stopped by either the context of the request or Close.
 			ctx, cancel := context.WithCancel(r.ctx)
 			stop := context.AfterFunc(s.quit, cancel)
@@ -87,7 +85,7 @@ func (s *Scanner[T]) dispatch(order chan<- future[T]) {
 			cancel()
 			<-sem
 			fut <- checkBatch(r.buf, n, empty, err)
-		}()
+		})
 	}
 }
 
