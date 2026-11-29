@@ -803,8 +803,8 @@ func (dl *StreamingDownloader) Run(ctx context.Context) (StreamingStatus, error)
 ```go
 type StreamingStatus struct {
 	DownloadStats
-	OutOfOrder    int64         // Total number of out-of-order responses encountered.
-	MaxOutOfOrder int64         // Maximum number of out-of-order responses at any point.
+	OutOfOrder    int64         // Number of blocks that completed before an earlier block.
+	MaxOutOfOrder int64         // Maximum number of completed blocks buffered beyond the next to be written.
 	Duration      time.Duration // Total duration of the download.
 }
 ```
