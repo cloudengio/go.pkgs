@@ -259,10 +259,26 @@ WithLargeFileLogger sets the logger. If not set, a discard logger is used.
 
 
 ```go
+func WithLargeFileRoundTripper(rt http.RoundTripper) LargeFileOption
+```
+WithLargeFileRoundTripper sets the http.RoundTripper used for making
+requests, allowing requests to be wrapped, for example to add authentication
+or instrumentation. It overrides WithLargeFileTransport if used after it.
+
+
+```go
 func WithLargeFileTransport(transport *http.Transport) LargeFileOption
 ```
 WithLargeFileTransport sets the HTTP transport for making requests, if not
-set a simple default is used.
+set a simple default is used. It overrides WithLargeFileRoundTripper if used
+after it.
+
+
+```go
+func WithLargeFileUserAgent(userAgent string) LargeFileOption
+```
+WithLargeFileUserAgent sets the User-Agent header sent with every request.
+Some servers, such as Wikimedia's, reject Go's default User-Agent.
 
 
 
