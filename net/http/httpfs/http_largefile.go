@@ -45,7 +45,8 @@ func (e *errNoRangeSupport) Error() string {
 type LargeFileOption func(o *largeFileOptions)
 
 type largeFileOptions struct {
-	transport *http.Transport
+	transport http.RoundTripper
+	userAgent string
 	logger    *slog.Logger // Optional logger for debugging.
 	blockSize int
 	delay     time.Duration
@@ -67,10 +68,33 @@ func WithLargeFileLogger(slog *slog.Logger) LargeFileOption {
 }
 
 // WithLargeFileTransport sets the HTTP transport for making requests, if not
-// set a simple default is used.
+// set a simple default is used. It overrides WithLargeFileRoundTripper
+// if used after it.
 func WithLargeFileTransport(transport *http.Transport) LargeFileOption {
 	return func(o *largeFileOptions) {
-		o.transport = transport
+		if transport != nil {
+			o.transport = transport
+		}
+	}
+}
+
+// WithLargeFileRoundTripper sets the http.RoundTripper used for making
+// requests, allowing requests to be wrapped, for example to add
+// authentication or instrumentation. It overrides WithLargeFileTransport
+// if used after it.
+func WithLargeFileRoundTripper(rt http.RoundTripper) LargeFileOption {
+	return func(o *largeFileOptions) {
+		if rt != nil {
+			o.transport = rt
+		}
+	}
+}
+
+// WithLargeFileUserAgent sets the User-Agent header sent with every request.
+// Some servers, such as Wikimedia's, reject Go's default User-Agent.
+func WithLargeFileUserAgent(userAgent string) LargeFileOption {
+	return func(o *largeFileOptions) {
+		o.userAgent = userAgent
 	}
 }
 
@@ -108,11 +132,10 @@ func NewLargeFile(ctx context.Context, name string, opts ...LargeFileOption) (la
 	client := &http.Client{
 		Transport: lf.transport,
 	}
-	req, err := http.NewRequest("HEAD", name, nil)
+	req, err := lf.newRequest(ctx, http.MethodHead)
 	if err != nil {
 		return nil, err
 	}
-	req = req.WithContext(ctx)
 	resp, err := client.Do(req) //nolint:gosec // G704 is overly restrictive here.
 	if err := httperror.CheckResponse(err, resp); err != nil {
 		return nil, err
@@ -143,6 +166,17 @@ func NewLargeFile(ctx context.Context, name string, opts ...LargeFileOption) (la
 	return lf, nil
 }
 
+func (f *LargeFile) newRequest(ctx context.Context, method string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, f.name, nil)
+	if err != nil {
+		return nil, err
+	}
+	if f.userAgent != "" {
+		req.Header.Set("User-Agent", f.userAgent)
+	}
+	return req, nil
+}
+
 // Name implements largefile.Reader.
 func (f *LargeFile) Name() string {
 	return f.name
@@ -160,11 +194,11 @@ func (f *LargeFile) GetReader(ctx context.Context, from, to int64) (io.ReadClose
 	client := &http.Client{
 		Transport: f.transport,
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", f.name, nil)
-	req.Header["Range"] = []string{fmt.Sprintf("bytes=%d-%d", from, to)}
+	req, err := f.newRequest(ctx, http.MethodGet)
 	if err != nil {
 		return nil, nil, err
 	}
+	req.Header["Range"] = []string{fmt.Sprintf("bytes=%d-%d", from, to)}
 	resp, err := client.Do(req) //nolint:gosec // G704 is overly restrictive here.
 	if err == nil {
 		switch resp.StatusCode {
