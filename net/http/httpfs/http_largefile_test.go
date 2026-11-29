@@ -12,6 +12,8 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -248,5 +250,69 @@ func TestLargeFile_GetReader_HTTPClientError(t *testing.T) {
 	_, err := httpfs.NewLargeFile(ctx, "http://invalid.invalid")
 	if err == nil {
 		t.Errorf("expected error for invalid URL")
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestLargeFile_UserAgentAndRoundTripper(t *testing.T) {
+	const content = "0123456789"
+	var mu sync.Mutex
+	agents := map[string]string{} // method -> User-Agent
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		agents[r.Method] = r.UserAgent() + "|" + r.Header.Get("X-Wrapped")
+		mu.Unlock()
+		w.Header().Set("Accept-Ranges", "bytes")
+		if r.Method == http.MethodGet {
+			w.WriteHeader(http.StatusPartialContent)
+			w.Write([]byte(content[:4])) //nolint:errcheck
+			return
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(content)))
+	}))
+	defer ts.Close()
+
+	var calls atomic.Int64
+	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		r = r.Clone(r.Context())
+		r.Header.Set("X-Wrapped", "yes")
+		return http.DefaultTransport.RoundTrip(r)
+	})
+	ctx := t.Context()
+	lf, err := httpfs.NewLargeFile(ctx, ts.URL,
+		httpfs.WithLargeFileRoundTripper(rt),
+		httpfs.WithLargeFileUserAgent("largefile-test/1.0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc, _, err := lf.GetReader(ctx, 0, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc.Close()
+	get := func(method string) string {
+		mu.Lock()
+		defer mu.Unlock()
+		return agents[method]
+	}
+	for _, method := range []string{http.MethodHead, http.MethodGet} {
+		if got, want := get(method), "largefile-test/1.0|yes"; got != want {
+			t.Errorf("%v: got %q, want %q", method, got, want)
+		}
+	}
+	if got := calls.Load(); got != 2 {
+		t.Errorf("got %v round trips, want 2", got)
+	}
+
+	// Without the options the Go default is used and nothing is wrapped.
+	if _, err := httpfs.NewLargeFile(ctx, ts.URL); err != nil {
+		t.Fatal(err)
+	}
+	if got := get(http.MethodHead); !strings.HasPrefix(got, "Go-http-client/") || strings.HasSuffix(got, "yes") {
+		t.Errorf("unexpected default request headers %q", got)
 	}
 }
