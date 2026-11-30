@@ -43,7 +43,7 @@ func newOptionsFrom(d options, opts []Option) options {
 		o.batchSize = d.batchSize
 	}
 	if o.concurrency < 1 {
-		o.concurrency = DefaultConcurrency
+		o.concurrency = d.concurrency
 	}
 	return o
 }
