@@ -7,7 +7,8 @@
 // query or the entries of a directory. A stream is implemented by providing
 // a Pop or PopN function, and the Scanner and Iter built on it then fetch
 // items in batches, optionally ahead of their consumption, so that the
-// implementation need only say how to obtain the next items.
+// implementation need only say how to obtain the next items. NewReader
+// applies the same prefetching to an io.Reader, such as a decompressor.
 package stream
 
 import "context"
