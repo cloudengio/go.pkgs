@@ -5,8 +5,12 @@
 package stream_test
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"fmt"
+	"io"
+	"os"
 	"strings"
 
 	"cloudeng.io/algo/container/stream"
@@ -139,4 +143,38 @@ func ExampleNewIndexedScanner() {
 	// c
 	// d
 	// e
+}
+
+func compressed(text string) []byte {
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	zw.Write([]byte(text)) //nolint:errcheck
+	zw.Close()
+	return buf.Bytes()
+}
+
+// Wrapping a decompressor overlaps decompression with the processing of its
+// output.
+func ExampleNewReader_decompressor() {
+	zr, err := gzip.NewReader(bytes.NewReader(compressed("decompressed in the background\n")))
+	if err != nil {
+		panic(err)
+	}
+	rd := stream.NewReader(zr)
+	defer rd.Close()
+	io.Copy(os.Stdout, rd) //nolint:errcheck
+	// Output: decompressed in the background
+}
+
+// Wrapping the source of a decompressor overlaps reading the source, from
+// disk or the network, with decompression.
+func ExampleNewReader_source() {
+	src := stream.NewReader(bytes.NewReader(compressed("read in the background\n")))
+	defer src.Close()
+	zr, err := gzip.NewReader(src)
+	if err != nil {
+		panic(err)
+	}
+	io.Copy(os.Stdout, zr) //nolint:errcheck,gosec // G110 does not apply to a fixed example.
+	// Output: read in the background
 }

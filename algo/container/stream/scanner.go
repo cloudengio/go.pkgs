@@ -30,15 +30,20 @@ type options struct {
 }
 
 func newOptions(opts []Option) options {
-	o := options{batchSize: DefaultBatchSize, prefetch: DefaultPrefetch, concurrency: DefaultConcurrency}
+	return newOptionsFrom(options{batchSize: DefaultBatchSize, prefetch: DefaultPrefetch, concurrency: DefaultConcurrency}, opts)
+}
+
+// newOptionsFrom applies opts to the defaults d.
+func newOptionsFrom(d options, opts []Option) options {
+	o := d
 	for _, fn := range opts {
 		fn(&o)
 	}
 	if o.batchSize < 1 {
-		o.batchSize = DefaultBatchSize
+		o.batchSize = d.batchSize
 	}
 	if o.concurrency < 1 {
-		o.concurrency = DefaultConcurrency
+		o.concurrency = d.concurrency
 	}
 	return o
 }
@@ -126,7 +131,11 @@ type Scanner[T any] struct {
 // call to Scan, and runs until the stream is exhausted or Close is called.
 // Close must be called if the Scanner is not used to the end.
 func NewScanner[T any](popn PopN[T], opts ...Option) *Scanner[T] {
-	s := &Scanner[T]{popn: popn, opts: newOptions(opts)}
+	return newScanner(popn, newOptions(opts))
+}
+
+func newScanner[T any](popn PopN[T], o options) *Scanner[T] {
+	s := &Scanner[T]{popn: popn, opts: o}
 	s.quit, s.cancel = context.WithCancel(context.Background()) //nolint:gosec // cancel is called by finish and Close.
 	return s
 }
@@ -140,6 +149,17 @@ func NewScanner[T any](popn PopN[T], opts ...Option) *Scanner[T] {
 // later Scan. It must therefore remain valid for as long as the Scanner is
 // used; if it is done the scan ends with its error.
 func (s *Scanner[T]) Scan(ctx context.Context) bool {
+	if !s.advance(ctx) {
+		return false
+	}
+	s.data = s.cur[s.pos]
+	s.pos++
+	return true
+}
+
+// advance ensures that there is at least one unconsumed item, in cur[pos:],
+// returning false if there are no more.
+func (s *Scanner[T]) advance(ctx context.Context) bool {
 	if s.closed {
 		s.done = true
 	}
@@ -160,8 +180,6 @@ func (s *Scanner[T]) Scan(ctx context.Context) bool {
 		}
 		s.cur, s.pos, s.pending, s.last = b.items, 0, b.err, b.last
 	}
-	s.data = s.cur[s.pos]
-	s.pos++
 	return true
 }
 

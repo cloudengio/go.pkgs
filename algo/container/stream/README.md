@@ -9,7 +9,8 @@ over streams of items, such as the results of a paginated API, the rows of
 a query or the entries of a directory. A stream is implemented by providing
 a Pop or PopN function, and the Scanner and Iter built on it then fetch
 items in batches, optionally ahead of their consumption, so that the
-implementation need only say how to obtain the next items.
+implementation need only say how to obtain the next items. NewReader applies
+the same prefetching to an io.Reader, such as a decompressor.
 
 ## Constants
 ### DefaultBatchSize, DefaultPrefetch, DefaultConcurrency
@@ -19,10 +20,18 @@ const (
 	DefaultBatchSize = 64
 	// DefaultPrefetch is the number of batches fetched ahead of their use.
 	DefaultPrefetch = 2
-	// DefaultConcurrency is the number of concurrent calls made by Map.
+	// DefaultConcurrency is the number of concurrent calls made by Map and
+	// NewIndexedScanner.
 	DefaultConcurrency = 4
 )
 ```
+
+### DefaultChunkSize
+```go
+const DefaultChunkSize = 256 * 1024
+```
+DefaultChunkSize is the number of bytes that NewReader reads at a time
+unless WithBatchSize is used.
 
 
 
@@ -37,6 +46,41 @@ along with the zero value, as the last element. The items are prefetched
 as per NewScanner, and the prefetching is stopped when the iteration ends,
 whether or not it was run to the end.
 
+### Func NewReader
+```go
+func NewReader(r io.Reader, opts ...Option) io.ReadCloser
+```
+NewReader returns an io.ReadCloser that reads r ahead of its caller,
+in chunks of WithBatchSize bytes (DefaultChunkSize if not set), using a
+goroutine, so that reading r overlaps with the caller's use of the data. At
+most WithPrefetch+1 chunks (DefaultPrefetch if not set) are held, regardless
+of the size of the stream. The data read before an error is returned before
+that error. Data is returned in chunks by WriteTo, as used by io.Copy,
+without being copied.
+
+There are two ways to use NewReader with a decompressor:
+
+    // 1. Wrap the decompressor to overlap decompression with the
+    // processing of its output.
+    zr, _ := gzip.NewReader(src)
+    rd := stream.NewReader(zr)
+
+    // 2. Wrap the source to overlap reading it, from disk or the network,
+    // with decompression.
+    zr, _ := gzip.NewReader(stream.NewReader(src))
+
+Both can be used together. Each adds a goroutine that runs one stage of the
+pipeline, so the elapsed time approaches that of the slowest stage rather
+than the sum of them all, provided that there are cores for them to run on.
+A decompressor is not itself parallelised, so, for example, if decompression
+is the slowest stage the elapsed time is still that of decompression,
+plus the processing of the final chunk.
+
+Close stops the prefetching and waits for the goroutine doing it, which may
+be blocked in a call to r.Read, to exit. If r can block indefinitely, close
+it first, or concurrently, to unblock it. Close does not close r, which can
+be used again once Close returns. A Reader is not safe for concurrent use.
+
 
 
 ## Types
@@ -44,7 +88,7 @@ whether or not it was run to the end.
 ```go
 type Option func(*options)
 ```
-Option represents an option for NewScanner, Iter and Map.
+Option represents an option for NewScanner, NewIndexedScanner, Iter and Map.
 
 ### Functions
 
@@ -58,9 +102,9 @@ DefaultBatchSize if n is less than one.
 ```go
 func WithConcurrency(n int) Option
 ```
-WithConcurrency sets the number of concurrent calls to the function that Map
-makes, DefaultConcurrency if n is less than one. It has no effect on other
-Scanners.
+WithConcurrency sets the number of concurrent calls made by Map and
+NewIndexedScanner, DefaultConcurrency if n is less than one. It has no
+effect on other Scanners.
 
 
 ```go
@@ -242,6 +286,14 @@ used; if it is done the scan ends with its error.
 
 ## Examples
 ### [ExampleIter](https://pkg.go.dev/cloudeng.io/algo/container/stream?tab=doc#example-Iter)
+
+### [ExampleNewReader_decompressor](https://pkg.go.dev/cloudeng.io/algo/container/stream?tab=doc#example-NewReader_decompressor)
+Wrapping a decompressor overlaps decompression with the processing of its
+output.
+
+### [ExampleNewReader_source](https://pkg.go.dev/cloudeng.io/algo/container/stream?tab=doc#example-NewReader_source)
+Wrapping the source of a decompressor overlaps reading the source, from disk
+or the network, with decompression.
 
 ### [ExampleScanner](https://pkg.go.dev/cloudeng.io/algo/container/stream?tab=doc#example-Scanner)
 
