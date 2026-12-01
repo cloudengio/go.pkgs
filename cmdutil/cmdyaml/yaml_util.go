@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 
+	"cloudeng.io/cmdutil/envfile"
 	"cloudeng.io/file"
 	"cloudeng.io/file/localfs"
 	"gopkg.in/yaml.v3"
@@ -56,11 +57,25 @@ func WithYAMLVariables(mapName string) Option {
 }
 
 // WithExpandMapping expands ${VAR} and $VAR references in the spec
-// using fn before parsing.
+// using fn before parsing. Multiple calls are chained in order.
 func WithExpandMapping(fn func(string) string) Option {
 	return func(opts *parserOptions) {
-		opts.expandEnv = fn
+		if fn != nil {
+			opts.expandMappings = append(opts.expandMappings, fn)
+		}
 	}
+}
+
+// ExpandMappingFromEnvFiles reads the named .env files via cmdutil/envfile and
+// returns a mapping function suitable for WithExpandMapping.
+func ExpandMappingFromEnvFiles(filenames ...string) (func(string) string, error) {
+	vars := envfile.NewVariables(nil)
+	for _, f := range filenames {
+		if err := vars.MergeFile(f); err != nil {
+			return nil, fmt.Errorf("read env file %s: %w", f, err)
+		}
+	}
+	return vars.Mapping, nil
 }
 
 // WithUnresolvedEmpty causes a reference that is expanded using the mapping
@@ -99,6 +114,7 @@ type parserOptions struct {
 	variablesMapName string
 	seqMergeKey      string
 	fs               file.ReadFileFS
+	expandMappings   []func(string) string
 	expandEnv        func(string) string
 	unresolvedEmpty  bool
 }
@@ -118,6 +134,9 @@ func NewParser(opts ...Option) *Parser {
 	}
 	if p.fs == nil {
 		p.fs = localfs.New()
+	}
+	if len(p.expandMappings) > 0 {
+		p.expandEnv = envfile.ChainMapping(p.expandMappings...)
 	}
 	return p
 }
