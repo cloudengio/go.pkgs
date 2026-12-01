@@ -54,14 +54,18 @@ type reader struct {
 func NewReader(r io.Reader, opts ...Option) io.ReadCloser {
 	o := newOptionsFrom(options{batchSize: DefaultChunkSize, prefetch: DefaultPrefetch, concurrency: DefaultConcurrency}, opts)
 	popn := func(_ context.Context, chunk []byte) (int, bool, error) {
-		n, err := io.ReadFull(r, chunk)
-		switch err {
-		case nil:
-			return n, false, nil
-		case io.EOF, io.ErrUnexpectedEOF:
-			return n, true, nil
+		n := 0
+		for n < len(chunk) {
+			nn, err := r.Read(chunk[n:])
+			n += nn
+			if err == io.EOF {
+				return n, true, nil
+			}
+			if err != nil {
+				return n, false, err
+			}
 		}
-		return n, false, err
+		return n, false, nil
 	}
 	return &reader{sc: newScanner(popn, o)}
 }

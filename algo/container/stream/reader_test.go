@@ -76,25 +76,27 @@ func TestReaderDefaults(t *testing.T) {
 func TestReaderError(t *testing.T) {
 	errSource := errors.New("source failed")
 	data := testBytes(1000)
-	for _, prefetch := range []int{0, 2} {
-		src := io.MultiReader(bytes.NewReader(data), iotest.ErrReader(errSource))
-		rd := stream.NewReader(src, stream.WithBatchSize(64), stream.WithPrefetch(prefetch))
-		got, err := io.ReadAll(rd)
-		if !errors.Is(err, errSource) {
-			t.Errorf("prefetch %v: got %v, want %v", prefetch, err, errSource)
-		}
-		if !bytes.Equal(got, data) {
-			t.Errorf("prefetch %v: got %v bytes before the error, want %v", prefetch, len(got), len(data))
-		}
-		rd.Close()
+	for _, wantErr := range []error{errSource, io.ErrUnexpectedEOF} {
+		for _, prefetch := range []int{0, 2} {
+			src := io.MultiReader(bytes.NewReader(data), iotest.ErrReader(wantErr))
+			rd := stream.NewReader(src, stream.WithBatchSize(64), stream.WithPrefetch(prefetch))
+			got, err := io.ReadAll(rd)
+			if !errors.Is(err, wantErr) {
+				t.Errorf("prefetch %v: got %v, want %v", prefetch, err, wantErr)
+			}
+			if !bytes.Equal(got, data) {
+				t.Errorf("prefetch %v: got %v bytes before the error, want %v", prefetch, len(got), len(data))
+			}
+			rd.Close()
 
-		var out bytes.Buffer
-		src = io.MultiReader(bytes.NewReader(data), iotest.ErrReader(errSource))
-		rd = stream.NewReader(src, stream.WithBatchSize(64), stream.WithPrefetch(prefetch))
-		if n, err := io.Copy(&out, rd); !errors.Is(err, errSource) || n != int64(len(data)) {
-			t.Errorf("prefetch %v: copied %v bytes, %v", prefetch, n, err)
+			var out bytes.Buffer
+			src = io.MultiReader(bytes.NewReader(data), iotest.ErrReader(wantErr))
+			rd = stream.NewReader(src, stream.WithBatchSize(64), stream.WithPrefetch(prefetch))
+			if n, err := io.Copy(&out, rd); !errors.Is(err, wantErr) || n != int64(len(data)) {
+				t.Errorf("prefetch %v: copied %v bytes, %v", prefetch, n, err)
+			}
+			rd.Close()
 		}
-		rd.Close()
 	}
 }
 
