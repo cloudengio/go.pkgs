@@ -100,15 +100,85 @@ func (p *Parser) expand(spec []byte) []byte {
 	if p.expandEnv == nil {
 		return spec
 	}
-	if p.unresolvedEmpty {
-		return []byte(os.Expand(string(spec), p.expandEnv))
-	}
-	return []byte(os.Expand(string(spec), func(name string) string {
-		if rs := p.expandEnv(name); len(rs) > 0 {
+	return expandJSON(spec, p.expandEnv, p.unresolvedEmpty)
+}
+
+func expandJSON(spec []byte, mapping func(string) string, unresolvedEmpty bool) []byte {
+	plainMap := func(name string) string {
+		if rs := mapping(name); len(rs) > 0 {
 			return rs
 		}
+		if unresolvedEmpty {
+			return ""
+		}
 		return "${" + name + "}"
-	}))
+	}
+	stringMap := func(name string) string {
+		if rs := mapping(name); len(rs) > 0 {
+			return escapeJSONStringContent(rs)
+		}
+		if unresolvedEmpty {
+			return ""
+		}
+		return escapeJSONStringContent("${" + name + "}")
+	}
+
+	var out bytes.Buffer
+	out.Grow(len(spec))
+	i := 0
+	for i < len(spec) {
+		// Outside a JSON string literal: scan up to the next '"'.
+		start := i
+		for i < len(spec) && spec[i] != '"' {
+			i++
+		}
+		if i > start {
+			out.WriteString(os.Expand(string(spec[start:i]), plainMap))
+		}
+		if i >= len(spec) {
+			break
+		}
+		// Inside a JSON string literal starting at spec[i] == '"'.
+		out.WriteByte('"')
+		i++ // skip opening '"'
+		i = expandJSONStringBody(&out, spec, i, stringMap)
+		if i < len(spec) && spec[i] == '"' {
+			out.WriteByte('"')
+			i++ // skip closing '"'
+		}
+	}
+	return out.Bytes()
+}
+
+func expandJSONStringBody(out *bytes.Buffer, spec []byte, i int, stringMap func(string) string) int {
+	segStart := i
+	for i < len(spec) && spec[i] != '"' {
+		if spec[i] == '\\' && i+1 < len(spec) {
+			if i > segStart {
+				out.WriteString(os.Expand(string(spec[segStart:i]), stringMap))
+			}
+			out.WriteByte(spec[i])
+			out.WriteByte(spec[i+1])
+			i += 2
+			segStart = i
+			continue
+		}
+		i++
+	}
+	if i > segStart {
+		out.WriteString(os.Expand(string(spec[segStart:i]), stringMap))
+	}
+	return i
+}
+
+func escapeJSONStringContent(s string) string {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(s)
+	// enc.Encode appends `"` + content + `"\n`.
+	b := buf.Bytes()
+	return string(b[1 : len(b)-2])
 }
 
 func (p *Parser) decode(spec []byte, cfg any) error {
