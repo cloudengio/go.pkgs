@@ -5,7 +5,89 @@ import cloudeng.io/cmdutil/cmdjson
 ```
 
 
+## Functions
+### Func ExpandMappingFromEnvFiles
+```go
+func ExpandMappingFromEnvFiles(filenames ...string) (func(string) string, error)
+```
+ExpandMappingFromEnvFiles reads the named .env files via cmdutil/envfile and
+returns a mapping function suitable for WithExpandMapping.
+
+
+
 ## Types
+### Type Option
+```go
+type Option func(*parserOptions)
+```
+Option configures a Parser.
+
+### Functions
+
+```go
+func WithExpandMapping(fn func(string) string) Option
+```
+WithExpandMapping expands ${VAR} and $VAR references in the spec using fn
+before parsing. Multiple calls are chained in order.
+
+
+```go
+func WithFS(fs file.ReadFileFS) Option
+```
+WithFS sets the file system used by ParseFiles. Defaults to the local OS
+file system rooted at the current working directory.
+
+
+```go
+func WithStrictFields(strict bool) Option
+```
+WithStrictFields causes Parse and ParseFiles to report an error for any JSON
+field that does not map to a struct field.
+
+
+```go
+func WithUnresolvedEmpty() Option
+```
+WithUnresolvedEmpty causes a reference expanded using WithExpandMapping that
+returns an empty string to be replaced by "", rather than left as ${NAME}.
+
+
+
+
+### Type Parser
+```go
+type Parser struct {
+	// contains filtered or unexported fields
+}
+```
+Parser parses JSON configurations into a destination struct, optionally
+expanding variable references. Create one with NewParser.
+
+### Functions
+
+```go
+func NewParser(opts ...Option) *Parser
+```
+NewParser returns a Parser configured with the supplied options.
+
+
+
+### Methods
+
+```go
+func (p *Parser) Parse(cfg any, specs ...[]byte) error
+```
+Parse decodes each JSON spec into cfg in order.
+
+
+```go
+func (p *Parser) ParseFiles(ctx context.Context, cfg any, filenames ...string) error
+```
+ParseFiles reads and decodes each named JSON file into cfg in order.
+
+
+
+
 ### Type RFC3339Time
 ```go
 type RFC3339Time time.Time
