@@ -241,7 +241,7 @@ actions:
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = cfg.Compile(ctx)
+	_, err = cfg.Compile(ctx, permissions.DefaultRegistry())
 	if !errors.Is(err, permissions.ErrMissingEssentialFuncs) {
 		t.Fatalf("got %v, want %v", err, permissions.ErrMissingEssentialFuncs)
 	}
@@ -253,6 +253,94 @@ actions:
 
 	if _, err := cfg.Compile(ctx, permissions.DefaultRegistry(), testRegistry()); err != nil {
 		t.Errorf("with an implementation: %v", err)
+	}
+	// With no registries, a program that enforces only the environment and
+	// action functions is assumed.
+	if _, err := cfg.Compile(ctx); err != nil {
+		t.Errorf("with no registries: %v", err)
+	}
+}
+
+// TestEssentialKindChecked verifies that an implementation of an essential
+// function must report the kind the vocabulary assigns it, since a permission
+// of any other kind would never be asked about a request.
+func TestEssentialKindChecked(t *testing.T) {
+	ctx := context.Background()
+	reg := &permissions.Registry{}
+	permissions.Register(reg, permissions.FuncReadFS,
+		func(context.Context, ...any) (*filePerm, error) {
+			return &filePerm{op: permissions.KindFileWrite}, nil
+		})
+	cfg, err := permissions.ParseYAML([]byte(
+		"actions:\n  allow:\n    - match: ls\n      permissions: [\"read_fs('/tmp')\"]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = cfg.Compile(ctx, reg, testRegistry(), permissions.DefaultRegistry())
+	if err == nil || !strings.Contains(err.Error(), "must report kind") {
+		t.Errorf("got %v, want a kind mismatch", err)
+	}
+}
+
+var defaultDenyRequests = []permissions.Request{
+	permissions.ActionRequest{Argv: []string{"ls"}},
+	permissions.EnvRequest{Name: "PATH"},
+	permissions.FileRequest{Op: permissions.KindFileRead, Path: "/etc/passwd"},
+	permissions.FileRequest{Op: permissions.KindFileWrite, Path: "/tmp/x"},
+	permissions.NetRequest{Host: "127.0.0.1", Port: 80},
+}
+
+// TestDefaultDeny verifies that the initial state of every level is to deny
+// everything: nothing is permitted until a rule says so.
+func TestDefaultDeny(t *testing.T) {
+	ctx := context.Background()
+	var ps permissions.PermissionSet
+	for _, req := range defaultDenyRequests {
+		if dec, err := ps.Check(ctx, req); err != nil || dec.Allowed {
+			t.Errorf("empty PermissionSet: %+v: %+v, %v", req, dec, err)
+		}
+		if dec, err := (permissions.Decision{}).Check(ctx, req); err != nil || dec.Allowed {
+			t.Errorf("zero Decision: %+v: %+v, %v", req, dec, err)
+		}
+	}
+	if env, err := ps.FilterEnv(ctx, []string{"PATH=/bin", "HOME=/h"}); err != nil || len(env) != 0 {
+		t.Errorf("empty PermissionSet environment: %v, %v", env, err)
+	}
+	if dec, err := (&permissions.Policy{}).CheckAction(ctx, []string{"ls"}, nil); err != nil || dec.Allowed {
+		t.Errorf("zero Policy: %+v, %v", dec, err)
+	}
+}
+
+// TestDefaultDenyPolicy verifies the same for compiled configurations that
+// grant nothing: an empty one, and one that allows a command but no
+// permissions.
+func TestDefaultDenyPolicy(t *testing.T) {
+	ctx := context.Background()
+	for _, spec := range []string{
+		"actions: {}\n",
+		"actions:\n  allow:\n    - match: ls\n",
+	} {
+		cfg, err := permissions.ParseYAML([]byte(spec))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pol, err := cfg.Compile(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dec, err := pol.CheckAction(ctx, []string{"rm", "-rf", "/"}, []string{"PATH=/bin"})
+		if err != nil || dec.Allowed {
+			t.Errorf("%q: unlisted command allowed: %+v, %v", spec, dec, err)
+		}
+		dec, err = pol.CheckAction(ctx, []string{"ls"}, []string{"PATH=/bin"})
+		if err != nil || len(dec.Env) != 0 {
+			t.Errorf("%q: environment not empty: %+v, %v", spec, dec, err)
+		}
+		for _, req := range defaultDenyRequests {
+			if d, err := dec.Check(ctx, req); err != nil || d.Allowed {
+				t.Errorf("%q: %+v allowed: %+v, %v", spec, req, d, err)
+			}
+		}
 	}
 }
 

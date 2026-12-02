@@ -200,7 +200,8 @@ type Policy struct {
 }
 
 // Compile validates and compiles c against regs in order. If no registries are
-// supplied, DefaultRegistry() is used.
+// supplied, DefaultRegistry() and UnsupportedFuncs() are used, which is to say
+// a program that enforces only the environment and action functions.
 //
 // The registries must between them provide every function in EssentialFuncs,
 // or an error wrapping ErrMissingEssentialFuncs is returned before anything is
@@ -215,7 +216,7 @@ func (c *Config) Compile(ctx context.Context, regs ...*Registry) (*Policy, error
 		return nil, errors.New("config must not be nil")
 	}
 	if len(regs) == 0 {
-		regs = []*Registry{DefaultRegistry()}
+		regs = []*Registry{DefaultRegistry(), UnsupportedFuncs()}
 	}
 	if err := VerifyEssentialFuncs(regs...); err != nil {
 		return nil, err
@@ -362,6 +363,9 @@ func (comp *compiler) compilePermission(ctx context.Context, expr parsedExpr, ra
 	perm, err := factory(ctx, anyArgs...)
 	if err != nil {
 		return nil, false, fmt.Errorf("%q: %w", raw, err)
+	}
+	if f, ok := essentialFunc(expr.name); ok && perm.Kind() != f.Kind {
+		return nil, false, fmt.Errorf("%q: %s must report kind %q, not %q", raw, expr.name, f.Kind, perm.Kind())
 	}
 	if _, ok := perm.(EnvSetter); ok && expr.deny {
 		return nil, false, fmt.Errorf("cannot negate %s in %q", expr.name, raw)
