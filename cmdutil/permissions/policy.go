@@ -201,12 +201,24 @@ type Policy struct {
 
 // Compile validates and compiles c against regs in order. If no registries are
 // supplied, DefaultRegistry() is used.
+//
+// The registries must between them provide every function in EssentialFuncs,
+// or an error wrapping ErrMissingEssentialFuncs is returned before anything is
+// compiled. The requirement is on the program rather than on the
+// configuration: a program that cannot enforce the essential vocabulary should
+// say so the first time it compiles anything, rather than at whichever
+// configuration first happens to use it. A program with no means of enforcing
+// part of it registers UnsupportedFuncs for those groups, and they are then
+// refused explicitly instead of being unimplemented silently.
 func (c *Config) Compile(ctx context.Context, regs ...*Registry) (*Policy, error) {
 	if c == nil {
 		return nil, errors.New("config must not be nil")
 	}
 	if len(regs) == 0 {
 		regs = []*Registry{DefaultRegistry()}
+	}
+	if err := VerifyEssentialFuncs(regs...); err != nil {
+		return nil, err
 	}
 	comp := &compiler{
 		cfg:      c,

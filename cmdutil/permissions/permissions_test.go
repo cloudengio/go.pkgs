@@ -20,6 +20,17 @@ import (
 	"cloudeng.io/cmdutil/registry"
 )
 
+// compile compiles cfg with the built-in vocabulary and a refusal for the
+// essential functions this package does not implement itself, which
+// Config.Compile requires a program to provide one way or the other. The tests
+// here are about actions, matching and environments, so refusing them is the
+// honest choice; TestFileRequestKind and the tests beside it use an
+// implementation instead.
+func compile(ctx context.Context, cfg *permissions.Config, regs ...*permissions.Registry) (*permissions.Policy, error) {
+	regs = append(regs, permissions.DefaultRegistry(), permissions.UnsupportedFuncs())
+	return cfg.Compile(ctx, regs...)
+}
+
 const testYAML = `
 permissions:
   go-env:
@@ -73,7 +84,7 @@ func TestYAMLAndJSONRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseYAML round-trip failed: %v\nyaml:\n%s", err, yamlBuf.String())
 	}
-	if _, err := roundTripped.Compile(t.Context()); err != nil {
+	if _, err := compile(t.Context(), roundTripped); err != nil {
 		t.Fatalf("Compile after round-trip failed: %v", err)
 	}
 
@@ -87,7 +98,7 @@ func TestYAMLAndJSONRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseYAMLFiles failed: %v", err)
 	}
-	if _, err := fromFile.Compile(t.Context()); err != nil {
+	if _, err := compile(t.Context(), fromFile); err != nil {
 		t.Fatalf("Compile fromFile failed: %v", err)
 	}
 }
@@ -122,7 +133,7 @@ actions:
 	if err != nil {
 		t.Fatalf("ParseYAML with anchor failed: %v", err)
 	}
-	pol, err := cfg.Compile(t.Context())
+	pol, err := compile(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +148,7 @@ func mustCompileTestPolicy(t *testing.T) *permissions.Policy {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pol, err := cfg.Compile(t.Context())
+	pol, err := compile(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +326,7 @@ actions:
 		{permissions.DefaultRegistry(), permissions.RegistryOf(extReg)},
 		{permissions.DefaultRegistry(), directReg},
 	} {
-		pol, err := cfg.Compile(t.Context(), regs...)
+		pol, err := compile(t.Context(), cfg, regs...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -388,7 +399,7 @@ actions:
 		if err != nil {
 			t.Fatalf("ParseYAML unexpected error: %v\nspec:\n%s", err, spec)
 		}
-		if _, err := cfg.Compile(t.Context()); err == nil {
+		if _, err := compile(t.Context(), cfg); err == nil {
 			t.Errorf("expected Compile error for spec:\n%s", spec)
 		}
 	}
@@ -419,7 +430,7 @@ func TestEnvFilePermissionAndYAMLParser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseYAML failed: %v", err)
 	}
-	pol, err := cfg.Compile(t.Context())
+	pol, err := compile(t.Context(), cfg)
 	if err != nil {
 		t.Fatalf("Compile failed: %v", err)
 	}
@@ -466,7 +477,7 @@ func TestYAMLParserWithExpandMapping(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mapPol, err := mapCfg.Compile(t.Context())
+	mapPol, err := compile(t.Context(), mapCfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -491,7 +502,7 @@ func TestYAMLParserWithExpandMapping(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	jsonPol, err := jsonCfg.Compile(t.Context())
+	jsonPol, err := compile(t.Context(), jsonCfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -539,7 +550,7 @@ actions:
 		t.Fatal(err)
 	}
 
-	pol, err := roundTripped.Compile(t.Context())
+	pol, err := compile(t.Context(), roundTripped)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -571,7 +582,7 @@ actions:
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := cfg.Compile(ctx)
+	p, err := compile(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -600,7 +611,7 @@ func TestCompileRejectsIneffectiveConfig(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%v: %v", tc.name, err)
 		}
-		_, err = cfg.Compile(ctx)
+		_, err = compile(ctx, cfg)
 		if err == nil || !strings.Contains(err.Error(), tc.msg) {
 			t.Errorf("%v: got %v, want error containing %q", tc.name, err, tc.msg)
 		}
@@ -613,7 +624,7 @@ func TestUnnamedDenyReason(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := cfg.Compile(ctx)
+	p, err := compile(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

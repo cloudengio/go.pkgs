@@ -23,6 +23,19 @@ const (
 	KindEnv = "env"
 )
 
+// The canonical names of the permission functions this package implements
+// itself, which DefaultRegistry provides. They are part of the essential
+// vocabulary like the rest, so that a program compiling a configuration
+// without DefaultRegistry is told which functions it is missing rather than
+// reporting them as unknown when a configuration uses one. See EssentialFuncs.
+const (
+	FuncAction    = "action"
+	FuncEnvAllow  = "env_allow"
+	FuncEnvRemove = "env_rm"
+	FuncEnvSet    = "env_set"
+	FuncEnvFile   = "env_file"
+)
+
 // ActionRequest checks whether invoking Argv (or a named action) is permitted.
 type ActionRequest struct {
 	Name string
@@ -267,9 +280,9 @@ func newEnvFile(ctx context.Context, args ...any) (*EnvFilePermission, error) {
 }
 
 func init() {
-	Register(defaultRegistry, "action", newActionPerm)
-	Register(defaultRegistry, "env_allow", newEnvAllow)
-	Register(defaultRegistry, "env_rm", newEnvRemove)
-	Register(defaultRegistry, "env_set", newEnvSet)
-	Register(defaultRegistry, "env_file", newEnvFile)
+	Register(defaultRegistry, FuncAction, newActionPerm)
+	Register(defaultRegistry, FuncEnvAllow, newEnvAllow)
+	Register(defaultRegistry, FuncEnvRemove, newEnvRemove)
+	Register(defaultRegistry, FuncEnvSet, newEnvSet)
+	Register(defaultRegistry, FuncEnvFile, newEnvFile)
 }
