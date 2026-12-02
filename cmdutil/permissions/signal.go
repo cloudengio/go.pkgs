@@ -96,6 +96,8 @@ func (t SignalTarget) String() string { return string(t) }
 // Matches reports whether req is a signal that the target permits.
 func (t SignalTarget) Matches(req SignalRequest) bool {
 	switch t {
+	case SignalNone:
+		return false
 	case SignalAny:
 		return true
 	case SignalSelf:
