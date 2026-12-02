@@ -20,6 +20,192 @@ const (
 )
 ```
 
+### FuncAction, FuncEnvAllow, FuncEnvRemove, FuncEnvSet, FuncEnvFile
+```go
+const (
+	FuncAction    = "action"
+	FuncEnvAllow  = "env_allow"
+	FuncEnvRemove = "env_rm"
+	FuncEnvSet    = "env_set"
+	FuncEnvFile   = "env_file"
+)
+```
+The canonical names of the permission functions this package implements
+itself, which DefaultRegistry provides. They are part of the essential
+vocabulary like the rest, so that a program compiling a configuration
+without DefaultRegistry is told which functions it is missing rather than
+reporting them as unknown when a configuration uses one. See EssentialFuncs.
+
+### GroupAction, GroupEnv, GroupFile, GroupNet
+```go
+const (
+	// GroupAction is the function by which one action invokes another.
+	GroupAction = "action"
+	// GroupEnv is the functions governing an action's environment.
+	GroupEnv = "env"
+	// GroupFile is the functions governing filesystem access.
+	GroupFile = "file"
+	// GroupNet is the functions governing outbound network access.
+	GroupNet = "net"
+)
+```
+The groups of essential permission functions. A group is a dimension of
+a command's access to the system, and is the unit a program implements
+or declines as a whole: an implementation that enforced read_fs but not
+write_fs would accept configurations whose writes it was never going to
+confine.
+
+GroupAction and GroupEnv are implemented by this package, and are listed
+among the essentials so that a program which compiles a configuration
+without DefaultRegistry is told so rather than reporting the standard
+functions as unknown.
+
+### KindFileRead, KindFileWrite, KindFileExec
+```go
+const (
+	// KindFileRead is the kind for reading a path, including any access needed
+	// to load it as code.
+	KindFileRead = "file-read"
+	// KindFileWrite is the kind for creating, modifying or removing a path.
+	KindFileWrite = "file-write"
+	// KindFileExec is the kind for executing a path.
+	KindFileExec = "file-exec"
+)
+```
+The kinds of filesystem access a configuration can describe. They are part
+of the contract between a config and whatever enforces it: a platform
+implementation registers the functions returned by FileFuncs under these
+kinds, so that the same configuration describes the same intent wherever it
+is enforced, and a config can be reviewed without knowing which mechanism
+will carry it out.
+
+Three operations rather than more, because they are the three every
+mechanism worth targeting can express, and a kind that only one platform can
+enforce would be silently ignored on the others.
+
+### FuncReadFS, FuncReadFile, FuncWriteFS, FuncWriteFile, FuncExecFS, FuncExecFile
+```go
+const (
+	FuncReadFS    = "read_fs"
+	FuncReadFile  = "read_file"
+	FuncWriteFS   = "write_fs"
+	FuncWriteFile = "write_file"
+	FuncExecFS    = "exec_fs"
+	FuncExecFile  = "exec_file"
+)
+```
+The canonical names of the filesystem permission functions. They are part
+of the essential vocabulary, so a platform implementation must register
+all of them and a configuration naming one is either enforced as written or
+refused, never accepted and ignored. See EssentialFuncs.
+
+The _fs forms name a directory and everything below it; the _file forms
+name exactly one path. Both take one or more absolute paths, and an
+implementation is expected to reject a relative one when the configuration
+is compiled rather than when a command is run.
+
+### NetTCP, NetUDP
+```go
+const (
+	NetTCP = "tcp"
+	NetUDP = "udp"
+)
+```
+The transport protocols a target may name. A target that names neither
+matches both, which is what a configuration usually means.
+
+### FuncNetConnect
+```go
+const FuncNetConnect = "net_connect"
+```
+FuncNetConnect is the canonical name of the outbound network permission
+function. It takes one or more targets in the form accepted by
+ParseNetTarget. See EssentialFuncs.
+
+### KindNetConnect
+```go
+const KindNetConnect = "net-connect"
+```
+KindNetConnect is the kind for making an outbound network connection.
+
+Outbound only. Inbound access is not part of the essential vocabulary
+because the programs this is for - confining a command that was asked to do
+something - have no business listening, and because a function that only one
+mechanism can enforce would be ignored everywhere else. An implementation
+that can confine inbound access registers its own function for it.
+
+
+
+## Variables
+### ErrMissingEssentialFuncs, ErrFuncUnsupported
+```go
+// ErrMissingEssentialFuncs is returned by Config.Compile when the
+// registries it was given do not provide every function in EssentialFuncs.
+// See EssentialFuncs for why they are required rather than optional, and
+// UnsupportedFuncs for a program that has no way to enforce some of them.
+ErrMissingEssentialFuncs = errors.New("essential permission functions are not implemented")
+// ErrFuncUnsupported is returned when a configuration uses a permission
+// function that the program registered as unsupported, which is to say one
+// it has no means of enforcing. See UnsupportedFuncs.
+ErrFuncUnsupported = errors.New("permission function is not supported by this program")
+
+```
+
+### ErrInvalidNetTarget
+```go
+ErrInvalidNetTarget = errors.New("invalid network target")
+
+```
+ErrInvalidNetTarget is returned by ParseNetTarget for a target it cannot
+parse.
+
+### EssentialFuncs
+```go
+EssentialFuncs = []EssentialFunc{
+	{Name: FuncAction, Kind: KindAction, Group: GroupAction, Builtin: true},
+
+	{Name: FuncEnvAllow, Kind: KindEnv, Group: GroupEnv, Builtin: true},
+	{Name: FuncEnvRemove, Kind: KindEnv, Group: GroupEnv, Builtin: true},
+	{Name: FuncEnvSet, Kind: KindEnv, Group: GroupEnv, Builtin: true},
+	{Name: FuncEnvFile, Kind: KindEnv, Group: GroupEnv, Builtin: true},
+
+	{Name: FuncReadFS, Kind: KindFileRead, Group: GroupFile, Subtree: true},
+	{Name: FuncReadFile, Kind: KindFileRead, Group: GroupFile},
+	{Name: FuncWriteFS, Kind: KindFileWrite, Group: GroupFile, Subtree: true},
+	{Name: FuncWriteFile, Kind: KindFileWrite, Group: GroupFile},
+	{Name: FuncExecFS, Kind: KindFileExec, Group: GroupFile, Subtree: true},
+	{Name: FuncExecFile, Kind: KindFileExec, Group: GroupFile},
+
+	{Name: FuncNetConnect, Kind: KindNetConnect, Group: GroupNet},
+}
+
+```
+EssentialFuncs is the vocabulary a configuration may rely on existing:
+the functions every program that compiles a configuration must provide.
+
+Config.Compile requires all of them, so a program either provides the
+whole vocabulary or says plainly which parts of it are unimplemented
+by registering UnsupportedFuncs for those groups. Requiring them is the
+difference between a contract and a convention: a configuration is portable
+only if a function it names is either enforced as written or refused
+wherever it is compiled, and the outcome worth ruling out is a program that
+accepts a configuration whose rules it was never going to apply.
+
+What belongs here is deliberately narrow. A function is essential when a
+configuration cannot describe a useful confinement without it, and when
+every mechanism worth targeting can either enforce it or be seen not to.
+A dimension only one platform can express belongs in that platform's own
+registry, where a configuration using it names the platform it needs;
+put here, it would be silently ignored everywhere else. That is why the
+filesystem has three operations rather than the dozen a given mechanism
+distinguishes, why the network has outbound connections and not inbound
+ones, and why process control - which no two mechanisms describe alike - is
+left to the implementations.
+
+Registering from this table rather than from a list of literals is
+what makes "must provide" checkable in an implementation's own tests;
+see VerifyEssentialFuncs.
+
 
 
 ## Functions
@@ -35,6 +221,20 @@ func DenyOf[T any](d Decision) []T
 ```
 DenyOf returns all deny permissions on d matching type T.
 
+### Func EssentialGroups
+```go
+func EssentialGroups() []string
+```
+EssentialGroups returns the groups of EssentialFuncs, in the order they
+first appear.
+
+### Func FileOps
+```go
+func FileOps() []string
+```
+FileOps returns the distinct kinds of filesystem access, in the order the
+functions governing them appear in EssentialFuncs.
+
 ### Func Of
 ```go
 func Of[T any](perms []Permission) []T
@@ -47,6 +247,20 @@ func Register[T Permission](r *Registry, key string, factory registry.New[T])
 ```
 Register adapts a factory returning concrete type T (constrained to
 implement Permission) and registers it into r under key.
+
+### Func VerifyEssentialFuncs
+```go
+func VerifyEssentialFuncs(regs ...*Registry) error
+```
+VerifyEssentialFuncs reports whether regs, searched in order as
+Config.Compile searches them, provides every function in EssentialFuncs,
+returning an error wrapping ErrMissingEssentialFuncs and naming the ones it
+does not.
+
+Config.Compile calls it, so a program that compiles a configuration at all
+has already been checked. It is exported for an implementation's own tests,
+where it names what is missing without needing a configuration that happens
+to use it.
 
 
 
@@ -61,14 +275,10 @@ type ActionMatch struct {
 ```
 ActionMatch specifies how a command line (argv) is matched, either via
 a single regular expression against the joined command line (Command),
-<<<<<<< HEAD
 or via per-token regular expressions for Program and Args. Command is an
 unanchored search, so should use ^ and $ as needed, whereas Program and each
 of Args must match the whole of their token. If Args is specified the number
 of arguments must match exactly.
-=======
-or via per-token regular expressions for Program and Args.
->>>>>>> main
 
 ### Methods
 
@@ -109,11 +319,8 @@ type ActionPermission struct {
 }
 ```
 ActionPermission matches ActionRequest command lines or action names.
-<<<<<<< HEAD
 As for all regular expression permissions, patterns are unanchored searches:
 use ^ and $ to match whole names. Empty patterns are rejected.
-=======
->>>>>>> main
 
 ### Methods
 
@@ -190,11 +397,7 @@ ActionsConfig groups deny and allow action specifications.
 ```go
 type Config struct {
 	Permissions map[string][]string `yaml:"permissions,omitempty" json:"permissions,omitempty"`
-<<<<<<< HEAD
 	Actions     ActionsConfig       `yaml:"actions" json:"actions"`
-=======
-	Actions     ActionsConfig       `yaml:"actions" json:"actions,omitempty"`
->>>>>>> main
 }
 ```
 Config defines named permission sets and allow/deny action rules.
@@ -236,7 +439,17 @@ forwarding opts to cmdyaml.NewParser.
 func (c *Config) Compile(ctx context.Context, regs ...*Registry) (*Policy, error)
 ```
 Compile validates and compiles c against regs in order. If no registries are
-supplied, DefaultRegistry() is used.
+supplied, DefaultRegistry() and UnsupportedFuncs() are used, which is to say
+a program that enforces only the environment and action functions.
+
+The registries must between them provide every function in EssentialFuncs,
+or an error wrapping ErrMissingEssentialFuncs is returned before anything
+is compiled. The requirement is on the program rather than on the
+configuration: a program that cannot enforce the essential vocabulary
+should say so the first time it compiles anything, rather than at whichever
+configuration first happens to use it. A program with no means of enforcing
+part of it registers UnsupportedFuncs for those groups, and they are then
+refused explicitly instead of being unimplemented silently.
 
 
 ```go
@@ -320,12 +533,8 @@ type EnvFilePermission struct {
 }
 ```
 EnvFilePermission loads environment variables from one or more .env files
-<<<<<<< HEAD
 using cmdutil/envfile. The files are read once, when the configuration is
 compiled, so later changes to them are not seen by the resulting Policy.
-=======
-using cmdutil/envfile.
->>>>>>> main
 
 ### Methods
 
@@ -459,6 +668,191 @@ EnvSetter is optionally implemented by Permission types that inject or
 override environment variables when filtering an action's environment.
 
 
+### Type EssentialFunc
+```go
+type EssentialFunc struct {
+	// Name is the function name as it is written in a configuration.
+	Name string
+	// Kind is the kind of request the permissions it compiles must report, and
+	// so the only kind of request they will ever be asked about.
+	Kind string
+	// Group is the dimension the function belongs to, one of the Group
+	// constants.
+	Group string
+	// Builtin reports whether this package provides the function itself, via
+	// DefaultRegistry, rather than leaving it to a platform implementation.
+	Builtin bool
+	// Subtree reports whether each argument names a tree rather than an exact
+	// value. It distinguishes the _fs forms of the filesystem functions from
+	// the _file forms, and is meaningless for the other groups.
+	Subtree bool
+}
+```
+EssentialFunc describes one function of the essential vocabulary:
+a permission function that every program compiling a configuration must
+provide, whether by enforcing it or by refusing it explicitly.
+
+### Functions
+
+```go
+func EssentialFuncsIn(groups ...string) []EssentialFunc
+```
+EssentialFuncsIn returns the functions of EssentialFuncs belonging to any of
+groups, in the order they appear in the table, or all of them if no group is
+named. It panics for a group that does not exist, which is a mistake in the
+program rather than in a configuration.
+
+
+```go
+func FileFuncs() []EssentialFunc
+```
+FileFuncs returns the essential filesystem permission functions. See
+EssentialFuncs for the contract they are part of, and FileRequest for what
+the permissions they compile are asked.
+
+
+
+
+### Type FileRequest
+```go
+type FileRequest struct {
+	Op   string
+	Path string
+}
+```
+FileRequest asks whether Path may be accessed in the manner named by Op,
+which must be one of KindFileRead, KindFileWrite or KindFileExec.
+
+Path is the path as the caller has it. An implementation that matches
+resolved paths is expected to resolve it, since a request about a path and a
+request about a link to that path are the same request.
+
+### Methods
+
+```go
+func (r FileRequest) Kind() string
+```
+Kind returns Op, so that a request is only ever evaluated against
+permissions governing the same kind of access.
+
+
+
+
+### Type NetRequest
+```go
+type NetRequest struct {
+	Network string
+	Host    string
+	Port    int
+}
+```
+NetRequest asks whether an outbound connection to Host on Port may be made.
+
+Host is the host as the caller has it, which is whatever the confined
+program asked for: an address, or a name if the mechanism sees names.
+Network is NetTCP or NetUDP, or empty where the mechanism does not
+distinguish them.
+
+### Methods
+
+```go
+func (NetRequest) Kind() string
+```
+Kind returns KindNetConnect.
+
+
+
+
+### Type NetTarget
+```go
+type NetTarget struct {
+	// Network is NetTCP, NetUDP, or empty for either.
+	Network string
+	// Host is the host the target names, or "*" for any host.
+	Host string
+	// Port is the port the target names, or 0 for any port.
+	Port int
+}
+```
+NetTarget is one parsed argument of net_connect: the set of connections one
+expression permits.
+
+It is shared so that a target means the same thing wherever it is enforced.
+Matching is by host as written, compared as an address where both sides
+are addresses, and never by resolving a name: a rule written against a
+name and a connection made to an address it resolves to do not match,
+because what a name resolves to is not something a policy can pin down.
+A policy that must hold is written against addresses, which is also the form
+most mechanisms enforce in.
+
+### Functions
+
+```go
+func ParseNetTarget(s string) (NetTarget, error)
+```
+ParseNetTarget parses a target of the form [network://]host:port, where
+network is tcp or udp and may be omitted to mean either, host may be "*"
+to mean any host, and port may be "*" to mean any port. An IPv6 address is
+written in brackets, as elsewhere in the standard library.
+
+    127.0.0.1:8080        the proxy on the loopback interface
+    tcp://10.0.0.0:443    one address, over TCP only
+    api.example.com:443   one name, as the caller would write it
+    [::1]:*               any port on the IPv6 loopback address
+    *:53                  one port anywhere
+
+
+
+### Methods
+
+```go
+func (t NetTarget) Addr() (netip.Addr, bool)
+```
+Addr returns the address the target names, and whether it names one at all
+rather than a host name or any host. An implementation that can only enforce
+addresses uses it to reject a target it would otherwise have to ignore.
+
+
+```go
+func (t NetTarget) AnyHost() bool
+```
+AnyHost reports whether the target names every host.
+
+
+```go
+func (t NetTarget) AnyPort() bool
+```
+AnyPort reports whether the target names every port.
+
+
+```go
+func (t NetTarget) IsLoopback() bool
+```
+IsLoopback reports whether the target names the loopback interface,
+by address or by the name reserved for it. It is here because confining a
+process to a proxy on the loopback interface is the case every mechanism can
+express and several can express only.
+
+
+```go
+func (t NetTarget) Matches(req NetRequest) bool
+```
+Matches reports whether req is one of the connections the target permits.
+A request that does not name a network matches a target for either,
+and hosts are compared as written (addresses in canonical notation),
+so a deny rule only stops connections whose caller has normalised the host.
+
+
+```go
+func (t NetTarget) String() string
+```
+String renders the target in the form ParseNetTarget accepts, which is
+how it is reported in diagnostics and in the record of what a command was
+granted.
+
+
+
+
 ### Type Permission
 ```go
 type Permission interface {
@@ -551,6 +945,30 @@ func RegistryOf[T Permission](r *registry.T[T]) *Registry
 RegistryOf adapts a typed *registry.T[T] (where T implements Permission)
 into a *Registry so it can be passed to Config.Compile alongside other
 registries.
+
+
+```go
+func UnsupportedFuncs(groups ...string) *Registry
+```
+UnsupportedFuncs returns a registry providing the essential functions of
+each named group as a refusal, for a program that has no way to enforce
+them: a tool that filters environments, or one that only decides whether
+a command may run at all. With no group named it refuses every group this
+package does not implement itself, which is what a program enforcing nothing
+should register. It panics for a group that does not exist.
+
+It satisfies Config.Compile's requirement without pretending to enforce
+anything. A configuration that uses one of the functions is then rejected
+with ErrFuncUnsupported, which says that this program cannot carry out the
+rule, rather than with the unknown-function error, which would suggest the
+rule was misspelled.
+
+Registries are searched in order, so a program that implements one group and
+not another passes its own registry first and names only the groups it is
+declining:
+
+    cfg.Compile(ctx, permissions.DefaultRegistry(), myFileFuncs(),
+    	permissions.UnsupportedFuncs(permissions.GroupNet))
 
 
 

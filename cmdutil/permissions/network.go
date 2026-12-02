@@ -103,12 +103,12 @@ func ParseNetTarget(s string) (NetTarget, error) {
 	}
 	t := NetTarget{Network: network, Host: host}
 	if port != "*" {
-		n, err := strconv.Atoi(port)
-		if err != nil || n < 1 || n > 65535 {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n < 1 {
 			return NetTarget{}, fmt.Errorf("%w %q: invalid port %q: expected 1-65535 or *",
 				ErrInvalidNetTarget, s, port)
 		}
-		t.Port = n
+		t.Port = int(n)
 	}
 	return t, nil
 }
@@ -161,6 +161,9 @@ func (t NetTarget) IsLoopback() bool {
 }
 
 // Matches reports whether req is one of the connections the target permits.
+// A request that does not name a network matches a target for either, and
+// hosts are compared as written (addresses in canonical notation), so a deny
+// rule only stops connections whose caller has normalised the host.
 func (t NetTarget) Matches(req NetRequest) bool {
 	if t.Network != "" && req.Network != "" && t.Network != req.Network {
 		return false

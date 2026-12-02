@@ -109,6 +109,16 @@ var EssentialFuncs = []EssentialFunc{
 	{Name: FuncNetConnect, Kind: KindNetConnect, Group: GroupNet},
 }
 
+// essentialFunc returns the entry of EssentialFuncs named name, if any.
+func essentialFunc(name string) (EssentialFunc, bool) {
+	for _, f := range EssentialFuncs {
+		if f.Name == name {
+			return f, true
+		}
+	}
+	return EssentialFunc{}, false
+}
+
 // EssentialGroups returns the groups of EssentialFuncs, in the order they
 // first appear.
 func EssentialGroups() []string {
@@ -129,10 +139,10 @@ func EssentialFuncsIn(groups ...string) []EssentialFunc {
 	if len(groups) == 0 {
 		return slices.Clone(EssentialFuncs)
 	}
+	known := EssentialGroups()
 	for _, g := range groups {
-		if !slices.Contains(EssentialGroups(), g) {
-			panic(fmt.Sprintf("permissions: unknown function group %q: expected one of %v",
-				g, EssentialGroups()))
+		if !slices.Contains(known, g) {
+			panic(fmt.Sprintf("permissions: unknown function group %q: expected one of %v", g, known))
 		}
 	}
 	var out []EssentialFunc

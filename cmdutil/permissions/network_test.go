@@ -63,6 +63,7 @@ func TestParseNetTargetErrors(t *testing.T) {
 		{"127.0.0.1", "expected [network://]host:port"},
 		{":8080", "no host"},
 		{"127.0.0.1:0", "invalid port"},
+		{"127.0.0.1:+80", "invalid port"},
 		{"127.0.0.1:65536", "invalid port"},
 		{"127.0.0.1:http", "invalid port"},
 		{"::1:443", "expected [network://]host:port"},
