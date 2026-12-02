@@ -43,6 +43,8 @@ const (
 	GroupFile = "file"
 	// GroupNet is the functions governing outbound network access.
 	GroupNet = "net"
+	// GroupSignal is the function governing the sending of signals.
+	GroupSignal = "signal"
 )
 
 // EssentialFunc describes one function of the essential vocabulary: a
@@ -85,8 +87,10 @@ type EssentialFunc struct {
 // here, it would be silently ignored everywhere else. That is why the
 // filesystem has three operations rather than the dozen a given mechanism
 // distinguishes, why the network has outbound connections and not inbound
-// ones, and why process control - which no two mechanisms describe alike -
-// is left to the implementations.
+// ones, why signals are described by the relationship of their target to the
+// confined process rather than by process or signal number, and why the rest of
+// process control - which no two mechanisms describe alike - is left to the
+// implementations.
 //
 // Registering from this table rather than from a list of literals is what
 // makes "must provide" checkable in an implementation's own tests; see
@@ -107,6 +111,8 @@ var EssentialFuncs = []EssentialFunc{
 	{Name: FuncExecFile, Kind: KindFileExec, Group: GroupFile},
 
 	{Name: FuncNetConnect, Kind: KindNetConnect, Group: GroupNet},
+
+	{Name: FuncSignal, Kind: KindSignal, Group: GroupSignal},
 }
 
 // essentialFunc returns the entry of EssentialFuncs named name, if any.

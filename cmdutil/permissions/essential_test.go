@@ -7,6 +7,7 @@ package permissions_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -37,6 +38,21 @@ func (p *filePerm) Match(_ context.Context, req permissions.Request) (bool, stri
 		}
 	}
 	return false, "", nil
+}
+
+// sigPerm stands in for a platform's signal permission.
+type sigPerm struct {
+	target permissions.SignalTarget
+}
+
+func (*sigPerm) Kind() string { return permissions.KindSignal }
+
+func (p *sigPerm) Match(_ context.Context, req permissions.Request) (bool, string, error) {
+	r, ok := req.(permissions.SignalRequest)
+	if !ok || !p.target.Matches(r) {
+		return false, "", nil
+	}
+	return true, p.target.String(), nil
 }
 
 // netPerm stands in for a platform's outbound network permission. The targets
@@ -76,6 +92,18 @@ func testRegistry() *permissions.Registry {
 				}, nil
 			})
 	}
+	permissions.Register(reg, permissions.FuncSignal,
+		func(_ context.Context, args ...any) (*sigPerm, error) {
+			a := registry.ConvertAnyArgs[string](args...)
+			if len(a) != 1 {
+				return nil, fmt.Errorf("signal requires exactly one target")
+			}
+			t, err := permissions.ParseSignalTarget(a[0])
+			if err != nil {
+				return nil, err
+			}
+			return &sigPerm{target: t}, nil
+		})
 	permissions.Register(reg, permissions.FuncNetConnect,
 		func(_ context.Context, args ...any) (*netPerm, error) {
 			p := &netPerm{}
@@ -123,7 +151,7 @@ func TestEssentialFuncs(t *testing.T) {
 
 	want := []string{
 		permissions.GroupAction, permissions.GroupEnv,
-		permissions.GroupFile, permissions.GroupNet,
+		permissions.GroupFile, permissions.GroupNet, permissions.GroupSignal,
 	}
 	if got := permissions.EssentialGroups(); !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
@@ -288,6 +316,7 @@ var defaultDenyRequests = []permissions.Request{
 	permissions.FileRequest{Op: permissions.KindFileRead, Path: "/etc/passwd"},
 	permissions.FileRequest{Op: permissions.KindFileWrite, Path: "/tmp/x"},
 	permissions.NetRequest{Host: "127.0.0.1", Port: 80},
+	permissions.SignalRequest{Target: permissions.ToSelf},
 }
 
 // TestDefaultDeny verifies that the initial state of every level is to deny
@@ -418,7 +447,7 @@ func TestUnsupportedFuncsByGroup(t *testing.T) {
 	}
 	regs := []*permissions.Registry{
 		permissions.DefaultRegistry(), files,
-		permissions.UnsupportedFuncs(permissions.GroupNet),
+		permissions.UnsupportedFuncs(permissions.GroupNet, permissions.GroupSignal),
 	}
 
 	for _, tc := range []struct {
@@ -428,6 +457,7 @@ func TestUnsupportedFuncsByGroup(t *testing.T) {
 	}{
 		{"what it implements", `read_fs('/usr/lib')`, nil},
 		{"what it declines", `net_connect('127.0.0.1:8080')`, permissions.ErrFuncUnsupported},
+		{"what else it declines", `signal(self)`, permissions.ErrFuncUnsupported},
 	} {
 		cfg, err := permissions.ParseYAML([]byte(`
 actions:

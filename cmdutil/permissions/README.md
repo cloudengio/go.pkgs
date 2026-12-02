@@ -36,7 +36,7 @@ vocabulary like the rest, so that a program compiling a configuration
 without DefaultRegistry is told which functions it is missing rather than
 reporting them as unknown when a configuration uses one. See EssentialFuncs.
 
-### GroupAction, GroupEnv, GroupFile, GroupNet
+### GroupAction, GroupEnv, GroupFile, GroupNet, GroupSignal
 ```go
 const (
 	// GroupAction is the function by which one action invokes another.
@@ -47,6 +47,8 @@ const (
 	GroupFile = "file"
 	// GroupNet is the functions governing outbound network access.
 	GroupNet = "net"
+	// GroupSignal is the function governing the sending of signals.
+	GroupSignal = "signal"
 )
 ```
 The groups of essential permission functions. A group is a dimension of
@@ -114,6 +116,24 @@ const (
 The transport protocols a target may name. A target that names neither
 matches both, which is what a configuration usually means.
 
+### ToSelf, ToGroupMember, ToOutsider
+```go
+const (
+	// ToSelf is the confined process itself.
+	ToSelf = "self"
+	// ToGroupMember is a process other than the confined process that is in its
+	// process group.
+	ToGroupMember = "group-member"
+	// ToOutsider is a process that is not in the confined process's process
+	// group.
+	ToOutsider = "outsider"
+)
+```
+The relationships a signalled process can have to the confined process,
+as they are reported in a SignalRequest. Unlike the targets of a permission
+they are mutually exclusive, so that every process is described by exactly
+one of them.
+
 ### FuncNetConnect
 ```go
 const FuncNetConnect = "net_connect"
@@ -121,6 +141,16 @@ const FuncNetConnect = "net_connect"
 FuncNetConnect is the canonical name of the outbound network permission
 function. It takes one or more targets in the form accepted by
 ParseNetTarget. See EssentialFuncs.
+
+### FuncSignal
+```go
+const FuncSignal = "signal"
+```
+FuncSignal is the canonical name of the signal permission function.
+It takes exactly one of the targets below, and is part of the essential
+vocabulary: a platform implementation must register it, or refuse it with
+UnsupportedFuncs, so that a configuration is never accepted and its signal
+rules ignored. See EssentialFuncs.
 
 ### KindNetConnect
 ```go
@@ -133,6 +163,12 @@ because the programs this is for - confining a command that was asked to do
 something - have no business listening, and because a function that only one
 mechanism can enforce would be ignored everywhere else. An implementation
 that can confine inbound access registers its own function for it.
+
+### KindSignal
+```go
+const KindSignal = "signal"
+```
+KindSignal is the kind for sending a signal to a process.
 
 
 
@@ -159,6 +195,14 @@ ErrInvalidNetTarget = errors.New("invalid network target")
 ErrInvalidNetTarget is returned by ParseNetTarget for a target it cannot
 parse.
 
+### ErrInvalidSignalTarget
+```go
+ErrInvalidSignalTarget = errors.New("invalid signal target")
+
+```
+ErrInvalidSignalTarget is returned by ParseSignalTarget for a target it
+cannot parse.
+
 ### EssentialFuncs
 ```go
 EssentialFuncs = []EssentialFunc{
@@ -177,6 +221,8 @@ EssentialFuncs = []EssentialFunc{
 	{Name: FuncExecFile, Kind: KindFileExec, Group: GroupFile},
 
 	{Name: FuncNetConnect, Kind: KindNetConnect, Group: GroupNet},
+
+	{Name: FuncSignal, Kind: KindSignal, Group: GroupSignal},
 }
 
 ```
@@ -199,8 +245,10 @@ registry, where a configuration using it names the platform it needs;
 put here, it would be silently ignored everywhere else. That is why the
 filesystem has three operations rather than the dozen a given mechanism
 distinguishes, why the network has outbound connections and not inbound
-ones, and why process control - which no two mechanisms describe alike - is
-left to the implementations.
+ones, why signals are described by the relationship of their target to the
+confined process rather than by process or signal number, and why the rest
+of process control - which no two mechanisms describe alike - is left to the
+implementations.
 
 Registering from this table rather than from a list of literals is
 what makes "must provide" checkable in an implementation's own tests;
@@ -1003,6 +1051,92 @@ true and the matching reason on the first match.
 
 
 
+### Type SignalRequest
+```go
+type SignalRequest struct {
+	Target string
+}
+```
+SignalRequest asks whether a signal may be sent to a process that has the
+relationship Target, one of ToSelf, ToGroupMember or ToOutsider, to the
+confined process.
+
+### Methods
+
+```go
+func (SignalRequest) Kind() string
+```
+Kind returns KindSignal.
+
+
+
+
+### Type SignalTarget
+```go
+type SignalTarget string
+```
+SignalTarget names the processes a signal permission covers, relative to the
+confined process, which is the only frame of reference a configuration has.
+It is one of the Signal constants.
+
+There is one per permission rather than a list because the targets form
+a lattice - self within process-group, process-group and others together
+making up any - so that every combination is already another target.
+Several rules may still be written, and are combined as rules always are.
+
+### Constants
+### SignalNone, SignalAny, SignalSelf, SignalProcessGroup, SignalOthers
+```go
+const (
+	// SignalNone permits signalling no process. It is the same as having no
+	// signal permission, and is accepted so that a configuration can say so
+	// explicitly.
+	SignalNone SignalTarget = "none"
+	// SignalAny permits signalling any process, including the confined process
+	// itself.
+	SignalAny SignalTarget = "any"
+	// SignalSelf permits signalling the confined process itself.
+	SignalSelf SignalTarget = "self"
+	// SignalProcessGroup permits signalling the processes in the confined
+	// process's process group, which includes the process itself.
+	SignalProcessGroup SignalTarget = "process-group"
+	// SignalOthers permits signalling any process other than the confined
+	// process itself, whether or not it is in the same process group.
+	SignalOthers SignalTarget = "others"
+)
+```
+
+
+
+### Functions
+
+```go
+func ParseSignalTarget(arg string) (SignalTarget, error)
+```
+ParseSignalTarget validates the argument of a signal expression, which
+must be one of the Signal constants. An implementation that cannot enforce
+the target it names, for example because its mechanism has no notion of a
+process group, rejects the configuration rather than enforcing less than was
+written.
+
+
+
+### Methods
+
+```go
+func (t SignalTarget) Matches(req SignalRequest) bool
+```
+Matches reports whether req is a signal that the target permits.
+
+
+```go
+func (t SignalTarget) String() string
+```
+String returns the target as it is written in a configuration.
+
+
+
+
 
 
 ## Examples
@@ -1010,4 +1144,162 @@ true and the matching reason on the first match.
 
 
 
+
+
+
+## Configuration
+
+A configuration describes which commands may be run and, for each, what it may
+do. It can be written in YAML or JSON, is parsed strictly (unknown fields are
+errors) with `ParseYAML`, `ParseYAMLFiles`, `ParseJSON` or `ParseJSONFiles`,
+and is turned into a `Policy` by `Config.Compile`.
+
+Everything is denied unless a rule allows it: a configuration with no rules
+permits no command, an allowed command with no permissions has an empty
+environment and no access to files or the network, and a request that no
+allow rule matches is denied.
+
+```yaml
+permissions:                        # optional: named, reusable sets of permissions
+  go-env:
+    - env_allow('^PATH$', '^GOPATH$')
+    - env_rm('^AWS_.*$')
+
+actions:
+  deny:                             # evaluated first; a match always denies
+    - name: no-push
+      match: '^git\s+push\b'
+  allow:
+    - name: inspect
+      match: '^mytool\s+inspect(\s+.*)?$'
+      permissions:
+        - use('go-env')
+        - action('^git\s+status$')
+        - env_set('MODE=sandboxed')
+        - read_fs('/usr/share/doc')
+        - net_connect('127.0.0.1:8080')
+        - signal(process-group)
+```
+
+### Structure
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `permissions` | map of name to list of expressions | Named permission sets, referenced with `use(...)`. Optional. |
+| `actions.deny` | list of actions | Commands that are always denied. They have no `permissions`. |
+| `actions.allow` | list of actions | Commands that are allowed, and what each may do. |
+
+Each action has:
+
+| Field | Description |
+|-------|-------------|
+| `name` | Optional, but must be unique across `deny` and `allow` if present. It is reported in the `Decision` and may be matched by `action(...)`. |
+| `match` | How the command line is matched, see below. Required. |
+| `permissions` | A list of permission expressions. Allowed on `allow` actions only; supplying them on a `deny` action is an error, as is any other configuration that would be silently ignored. |
+
+### Matching commands
+
+`match` is either a string or a mapping, and all patterns are Go
+[regular expressions](https://pkg.go.dev/regexp/syntax).
+
+| Form | Meaning |
+|------|---------|
+| `match: '^git\s+status$'` | `command`: an unanchored search of the command line, which is the arguments joined by single spaces. Use `^` and `$` to match the whole line. |
+| `match: {program: '...', args: ['...', ...]}` | `program` must match the whole of `argv[0]` and each of `args` the whole of the corresponding argument, so `program: git` does not match `/usr/bin/git` or `digit`. If `args` is given the number of arguments must be the same; `args: []` allows none. If it is omitted any arguments are accepted. |
+
+`command` cannot be combined with `program` or `args`. Because the command line
+is joined with spaces, `["git", "status --x"]` and `["git", "status", "--x"]`
+are indistinguishable to `command`; use `program` and `args` where token
+boundaries matter. The same applies to JSON, where `match` is a string or an
+object with the same fields.
+
+### Permission expressions
+
+A permission is written as a function call, optionally prefixed by `!`:
+
+```
+[!]function(arg, arg, ...)
+```
+
+Arguments are single-quoted, double-quoted or unquoted tokens that contain no
+commas, parentheses or quotes. Within quotes `\\` and an escaped quote stand
+for a single character, whereas other escapes such as `\s` and `\.` are
+preserved for the regular expression, so a literal backslash in a pattern is
+written with four backslashes. Quote expressions in YAML as needed.
+
+`!` inverts the meaning of the permission: `action('^git\s+push')` grants
+running that command from this action, whereas `!action('^git\s+push')` denies
+it. A deny always takes precedence over an allow. Expressions that set values
+(`env_set` and `env_file`) cannot be negated.
+
+`use('name', ...)` includes the permissions of other named sets. References may
+be nested but not cyclic, and `use` cannot be negated.
+
+### Functions
+
+Each function has a kind, which determines the requests it is asked about.
+Regular expression arguments are unanchored searches and must not be empty.
+
+| Function | Kind | Arguments | Meaning |
+|----------|------|-----------|---------|
+| `action` | action | regular expressions | The commands this action may itself run, matched against the command line or an action name. |
+| `env_allow` | env | regular expressions | Environment variable names that are passed through from the host. Variables not matched are dropped. |
+| `env_rm` | env | regular expressions | Environment variable names that are always removed. It is a deny by default, so `!env_rm` allows rather than removes. |
+| `env_set` | env | `KEY=VALUE` | Variables set, or overridden, in the resulting environment. |
+| `env_file` | env | file names | Variables loaded from `.env` files, read once when the configuration is compiled. |
+| `read_fs`, `read_file` | file-read | absolute paths | Reading a directory tree (`_fs`) or exactly one path (`_file`). |
+| `write_fs`, `write_file` | file-write | absolute paths | Creating, modifying or removing a tree or one path. |
+| `exec_fs`, `exec_file` | file-exec | absolute paths | Executing anything within a tree or one path. |
+| `signal` | signal | one target | Signalling processes, relative to the confined process: `none`, `any`, `self`, `process-group` or `others`, see below. |
+| `net_connect` | net-connect | `[network://]host:port` | Outbound connections. `network` is `tcp` or `udp` and defaults to both, `host` may be `*` and `port` may be `*`; IPv6 addresses are bracketed, as in `[::1]:443`. |
+
+The `signal` targets name which processes may be sent a signal:
+
+| Target | Permits signalling |
+|--------|--------------------|
+| `none` | no process; the same as having no `signal` permission. |
+| `any` | any process, including the confined process itself. |
+| `self` | the confined process itself. |
+| `process-group` | the processes in the confined process's process group, which includes itself. |
+| `others` | any process other than the confined process itself, whether or not it is in its process group. |
+
+Exactly one target is given, since the targets already form a lattice: `self`
+is within `process-group`, and `process-group` and `others` together make up
+`any`, so any combination is another target. Several `signal` rules may be
+written, and `!signal(others)` denies signalling anything but the process
+itself. A
+request describes the process being signalled by exactly one relationship to the
+confined process: itself (`ToSelf`), another member of its process group
+(`ToGroupMember`) or a process outside it (`ToOutsider`).
+
+The environment of an allowed command is the host environment reduced to the
+variables matching an `env_allow` and no `env_rm`, with the `env_set` and
+`env_file` values then applied in the order written.
+
+The `action` and `env` functions are implemented by this package, and are
+provided by `DefaultRegistry`. The file and network functions are essential
+but not implemented here: they are the vocabulary that a program or platform
+enforcing them, for example with an operating system sandbox, must provide, so
+that one configuration means the same thing everywhere. `Config.Compile`
+requires every essential function (`EssentialFuncs`) to be provided by the
+registries it is given, and a program that cannot enforce some of them says so
+by including `UnsupportedFuncs`, in which case a configuration using one is
+refused with `ErrFuncUnsupported` rather than being accepted and ignored.
+Additional functions may be added by registering them in a `Registry`.
+
+### Evaluation
+
+`Policy.CheckAction` evaluates a command line, and the host environment, in
+the following order:
+
+1. The `deny` actions, in order. The first match denies the command.
+2. The `allow` actions, in order. The first match allows it, and its
+   permissions are compiled into the returned `Decision` together with the
+   filtered environment.
+3. Otherwise the command is denied.
+
+The `Decision` can then be asked about further requests, such as `ActionRequest`,
+`FileRequest` or `NetRequest`, with `Decision.Check`: any matching deny
+permission denies the request, otherwise any matching allow permission permits
+it, and otherwise it is denied.
 
