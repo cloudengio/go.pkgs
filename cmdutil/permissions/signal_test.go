@@ -7,59 +7,46 @@ package permissions_test
 import (
 	"context"
 	"errors"
-	"slices"
 	"testing"
 
 	"cloudeng.io/cmdutil/permissions"
 )
 
-func TestSignalTargetsMatches(t *testing.T) {
+func TestSignalTargetMatches(t *testing.T) {
 	rels := []string{permissions.ToSelf, permissions.ToGroupMember, permissions.ToOutsider}
 	for _, tc := range []struct {
-		targets []string
-		want    []bool // self, group member, outsider
+		target string
+		want   []bool // self, group member, outsider
 	}{
-		{[]string{"none"}, []bool{false, false, false}},
-		{[]string{"any"}, []bool{true, true, true}},
-		{[]string{"self"}, []bool{true, false, false}},
-		{[]string{"process-group"}, []bool{true, true, false}},
-		{[]string{"others"}, []bool{false, true, true}},
-		{[]string{"self", "others"}, []bool{true, true, true}},
-		{[]string{" self ", "self"}, []bool{true, false, false}},
+		{"none", []bool{false, false, false}},
+		{"any", []bool{true, true, true}},
+		{"self", []bool{true, false, false}},
+		{"process-group", []bool{true, true, false}},
+		{"others", []bool{false, true, true}},
+		{" self ", []bool{true, false, false}},
 	} {
-		ts, err := permissions.ParseSignalTargets(tc.targets...)
+		ts, err := permissions.ParseSignalTarget(tc.target)
 		if err != nil {
-			t.Fatalf("%v: %v", tc.targets, err)
+			t.Fatalf("%v: %v", tc.target, err)
 		}
 		for i, rel := range rels {
 			if got := ts.Matches(permissions.SignalRequest{Target: rel}); got != tc.want[i] {
-				t.Errorf("%v: %v: got %v, want %v", tc.targets, rel, got, tc.want[i])
+				t.Errorf("%v: %v: got %v, want %v", tc.target, rel, got, tc.want[i])
 			}
 		}
 	}
-	ts, _ := permissions.ParseSignalTargets("self")
-	if ts.Matches(permissions.SignalRequest{Target: "bogus"}) {
+	if permissions.SignalSelf.Matches(permissions.SignalRequest{Target: "bogus"}) {
 		t.Error("an unknown relationship must not match")
 	}
 }
 
-func TestParseSignalTargets(t *testing.T) {
-	ts, err := permissions.ParseSignalTargets("self", "self", "others")
-	if err != nil || !slices.Equal(ts, permissions.SignalTargets{"self", "others"}) {
+func TestParseSignalTarget(t *testing.T) {
+	ts, err := permissions.ParseSignalTarget("process-group")
+	if err != nil || ts != permissions.SignalProcessGroup || ts.String() != "process-group" {
 		t.Errorf("got %v, %v", ts, err)
 	}
-	if got := ts.String(); got != "self, others" {
-		t.Errorf("got %q", got)
-	}
-	if !ts.Includes(permissions.SignalOthers) || ts.Includes(permissions.SignalAny) {
-		t.Errorf("Includes: %v", ts)
-	}
-	none, err := permissions.ParseSignalTargets("none")
-	if err != nil || len(none) != 0 || none.String() != "none" {
-		t.Errorf("none: %v, %v", none, err)
-	}
-	for _, in := range [][]string{nil, {""}, {"all"}, {"none", "self"}, {"Self"}} {
-		if _, err := permissions.ParseSignalTargets(in...); !errors.Is(err, permissions.ErrInvalidSignalTarget) {
+	for _, in := range []string{"", "all", "Self", "self,others"} {
+		if _, err := permissions.ParseSignalTarget(in); !errors.Is(err, permissions.ErrInvalidSignalTarget) {
 			t.Errorf("%q: got %v", in, err)
 		}
 	}

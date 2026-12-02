@@ -7,7 +7,6 @@ package permissions
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 )
 
@@ -15,35 +14,42 @@ import (
 const KindSignal = "signal"
 
 // FuncSignal is the canonical name of the signal permission function. It takes
-// one or more of the targets below, and is part of the essential vocabulary: a
+// exactly one of the targets below, and is part of the essential vocabulary: a
 // platform implementation must register it, or refuse it with UnsupportedFuncs,
 // so that a configuration is never accepted and its signal rules ignored. See
 // EssentialFuncs.
 const FuncSignal = "signal"
 
-// ErrInvalidSignalTarget is returned by ParseSignalTargets for a target it
+// ErrInvalidSignalTarget is returned by ParseSignalTarget for a target it
 // cannot parse.
 var ErrInvalidSignalTarget = errors.New("invalid signal target")
 
-// The processes a signal permission may name, as they are written in a
-// configuration. They are relative to the confined process, which is the
-// only frame of reference a configuration has.
+// SignalTarget names the processes a signal permission covers, relative to the
+// confined process, which is the only frame of reference a configuration has.
+// It is one of the Signal constants.
+//
+// There is one per permission rather than a list because the targets form a
+// lattice - self within process-group, process-group and others together making
+// up any - so that every combination is already another target. Several rules
+// may still be written, and are combined as rules always are.
+type SignalTarget string
+
 const (
 	// SignalNone permits signalling no process. It is the same as having no
 	// signal permission, and is accepted so that a configuration can say so
-	// explicitly. It cannot be combined with other targets.
-	SignalNone = "none"
+	// explicitly.
+	SignalNone SignalTarget = "none"
 	// SignalAny permits signalling any process, including the confined process
 	// itself.
-	SignalAny = "any"
+	SignalAny SignalTarget = "any"
 	// SignalSelf permits signalling the confined process itself.
-	SignalSelf = "self"
+	SignalSelf SignalTarget = "self"
 	// SignalProcessGroup permits signalling the processes in the confined
 	// process's process group, which includes the process itself.
-	SignalProcessGroup = "process-group"
+	SignalProcessGroup SignalTarget = "process-group"
 	// SignalOthers permits signalling any process other than the confined
 	// process itself, whether or not it is in the same process group.
-	SignalOthers = "others"
+	SignalOthers SignalTarget = "others"
 )
 
 // The relationships a signalled process can have to the confined process, as
@@ -71,78 +77,33 @@ type SignalRequest struct {
 // Kind returns KindSignal.
 func (SignalRequest) Kind() string { return KindSignal }
 
-// SignalTargets is the set of processes that one signal expression permits:
-// the validated, canonical targets of its arguments, in the order written and
-// without duplicates. It is empty for SignalNone.
-//
-// It is shared so that the targets mean the same thing wherever they are
-// enforced. An implementation that cannot enforce one of them, for example
-// because its mechanism has no notion of a process group, rejects the
-// configuration rather than enforcing less than was written.
-type SignalTargets []string
-
-// ParseSignalTargets validates the arguments of a signal expression, each of
-// which must be one of SignalNone, SignalAny, SignalSelf, SignalProcessGroup
-// or SignalOthers.
-func ParseSignalTargets(args ...string) (SignalTargets, error) {
-	if len(args) == 0 {
-		return nil, fmt.Errorf("%w: at least one target is required", ErrInvalidSignalTarget)
+// ParseSignalTarget validates the argument of a signal expression, which must
+// be one of the Signal constants. An implementation that cannot enforce the
+// target it names, for example because its mechanism has no notion of a process
+// group, rejects the configuration rather than enforcing less than was written.
+func ParseSignalTarget(arg string) (SignalTarget, error) {
+	switch t := SignalTarget(strings.TrimSpace(arg)); t {
+	case SignalNone, SignalAny, SignalSelf, SignalProcessGroup, SignalOthers:
+		return t, nil
 	}
-	targets := SignalTargets{}
-	none := false
-	for _, a := range args {
-		t := strings.TrimSpace(a)
-		switch t {
-		case SignalNone:
-			none = true
-		case SignalAny, SignalSelf, SignalProcessGroup, SignalOthers:
-			if !slices.Contains(targets, t) {
-				targets = append(targets, t)
-			}
-		default:
-			return nil, fmt.Errorf("%w %q: expected one of %v, %v, %v, %v or %v",
-				ErrInvalidSignalTarget, a, SignalNone, SignalAny, SignalSelf, SignalProcessGroup, SignalOthers)
-		}
-	}
-	if none && len(targets) > 0 {
-		return nil, fmt.Errorf("%w: %v cannot be combined with other targets", ErrInvalidSignalTarget, SignalNone)
-	}
-	return targets, nil
+	return "", fmt.Errorf("%w %q: expected one of %v, %v, %v, %v or %v",
+		ErrInvalidSignalTarget, arg, SignalNone, SignalAny, SignalSelf, SignalProcessGroup, SignalOthers)
 }
 
-// Includes reports whether the target, one of the Signal constants other than
-// SignalNone, was named.
-func (t SignalTargets) Includes(target string) bool {
-	return slices.Contains(t, target)
-}
+// String returns the target as it is written in a configuration.
+func (t SignalTarget) String() string { return string(t) }
 
-// Matches reports whether req is a signal that the targets permit.
-func (t SignalTargets) Matches(req SignalRequest) bool {
-	for _, target := range t {
-		switch target {
-		case SignalAny:
-			return true
-		case SignalSelf:
-			if req.Target == ToSelf {
-				return true
-			}
-		case SignalProcessGroup:
-			if req.Target == ToSelf || req.Target == ToGroupMember {
-				return true
-			}
-		case SignalOthers:
-			if req.Target == ToGroupMember || req.Target == ToOutsider {
-				return true
-			}
-		}
+// Matches reports whether req is a signal that the target permits.
+func (t SignalTarget) Matches(req SignalRequest) bool {
+	switch t {
+	case SignalAny:
+		return true
+	case SignalSelf:
+		return req.Target == ToSelf
+	case SignalProcessGroup:
+		return req.Target == ToSelf || req.Target == ToGroupMember
+	case SignalOthers:
+		return req.Target == ToGroupMember || req.Target == ToOutsider
 	}
 	return false
-}
-
-// String renders the targets as they are written in a configuration.
-func (t SignalTargets) String() string {
-	if len(t) == 0 {
-		return SignalNone
-	}
-	return strings.Join(t, ", ")
 }

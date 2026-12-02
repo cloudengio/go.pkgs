@@ -116,30 +116,6 @@ const (
 The transport protocols a target may name. A target that names neither
 matches both, which is what a configuration usually means.
 
-### SignalNone, SignalAny, SignalSelf, SignalProcessGroup, SignalOthers
-```go
-const (
-	// SignalNone permits signalling no process. It is the same as having no
-	// signal permission, and is accepted so that a configuration can say so
-	// explicitly. It cannot be combined with other targets.
-	SignalNone = "none"
-	// SignalAny permits signalling any process, including the confined process
-	// itself.
-	SignalAny = "any"
-	// SignalSelf permits signalling the confined process itself.
-	SignalSelf = "self"
-	// SignalProcessGroup permits signalling the processes in the confined
-	// process's process group, which includes the process itself.
-	SignalProcessGroup = "process-group"
-	// SignalOthers permits signalling any process other than the confined
-	// process itself, whether or not it is in the same process group.
-	SignalOthers = "others"
-)
-```
-The processes a signal permission may name, as they are written in a
-configuration. They are relative to the confined process, which is the only
-frame of reference a configuration has.
-
 ### ToSelf, ToGroupMember, ToOutsider
 ```go
 const (
@@ -171,7 +147,7 @@ ParseNetTarget. See EssentialFuncs.
 const FuncSignal = "signal"
 ```
 FuncSignal is the canonical name of the signal permission function.
-It takes one or more of the targets below, and is part of the essential
+It takes exactly one of the targets below, and is part of the essential
 vocabulary: a platform implementation must register it, or refuse it with
 UnsupportedFuncs, so that a configuration is never accepted and its signal
 rules ignored. See EssentialFuncs.
@@ -224,7 +200,7 @@ parse.
 ErrInvalidSignalTarget = errors.New("invalid signal target")
 
 ```
-ErrInvalidSignalTarget is returned by ParseSignalTargets for a target it
+ErrInvalidSignalTarget is returned by ParseSignalTarget for a target it
 cannot parse.
 
 ### EssentialFuncs
@@ -1095,49 +1071,68 @@ Kind returns KindSignal.
 
 
 
-### Type SignalTargets
+### Type SignalTarget
 ```go
-type SignalTargets []string
+type SignalTarget string
 ```
-SignalTargets is the set of processes that one signal expression permits:
-the validated, canonical targets of its arguments, in the order written and
-without duplicates. It is empty for SignalNone.
+SignalTarget names the processes a signal permission covers, relative to the
+confined process, which is the only frame of reference a configuration has.
+It is one of the Signal constants.
 
-It is shared so that the targets mean the same thing wherever they are
-enforced. An implementation that cannot enforce one of them, for example
-because its mechanism has no notion of a process group, rejects the
-configuration rather than enforcing less than was written.
+There is one per permission rather than a list because the targets form
+a lattice - self within process-group, process-group and others together
+making up any - so that every combination is already another target.
+Several rules may still be written, and are combined as rules always are.
+
+### Constants
+### SignalNone, SignalAny, SignalSelf, SignalProcessGroup, SignalOthers
+```go
+const (
+	// SignalNone permits signalling no process. It is the same as having no
+	// signal permission, and is accepted so that a configuration can say so
+	// explicitly.
+	SignalNone SignalTarget = "none"
+	// SignalAny permits signalling any process, including the confined process
+	// itself.
+	SignalAny SignalTarget = "any"
+	// SignalSelf permits signalling the confined process itself.
+	SignalSelf SignalTarget = "self"
+	// SignalProcessGroup permits signalling the processes in the confined
+	// process's process group, which includes the process itself.
+	SignalProcessGroup SignalTarget = "process-group"
+	// SignalOthers permits signalling any process other than the confined
+	// process itself, whether or not it is in the same process group.
+	SignalOthers SignalTarget = "others"
+)
+```
+
+
 
 ### Functions
 
 ```go
-func ParseSignalTargets(args ...string) (SignalTargets, error)
+func ParseSignalTarget(arg string) (SignalTarget, error)
 ```
-ParseSignalTargets validates the arguments of a signal expression, each of
-which must be one of SignalNone, SignalAny, SignalSelf, SignalProcessGroup
-or SignalOthers.
+ParseSignalTarget validates the argument of a signal expression, which
+must be one of the Signal constants. An implementation that cannot enforce
+the target it names, for example because its mechanism has no notion of a
+process group, rejects the configuration rather than enforcing less than was
+written.
 
 
 
 ### Methods
 
 ```go
-func (t SignalTargets) Includes(target string) bool
+func (t SignalTarget) Matches(req SignalRequest) bool
 ```
-Includes reports whether the target, one of the Signal constants other than
-SignalNone, was named.
+Matches reports whether req is a signal that the target permits.
 
 
 ```go
-func (t SignalTargets) Matches(req SignalRequest) bool
+func (t SignalTarget) String() string
 ```
-Matches reports whether req is a signal that the targets permit.
-
-
-```go
-func (t SignalTargets) String() string
-```
-String renders the targets as they are written in a configuration.
+String returns the target as it is written in a configuration.
 
 
 
@@ -1183,7 +1178,7 @@ actions:
         - env_set('MODE=sandboxed')
         - read_fs('/usr/share/doc')
         - net_connect('127.0.0.1:8080')
-        - signal(self, process-group)
+        - signal(process-group)
 ```
 
 ### Structure
@@ -1255,21 +1250,24 @@ Regular expression arguments are unanchored searches and must not be empty.
 | `read_fs`, `read_file` | file-read | absolute paths | Reading a directory tree (`_fs`) or exactly one path (`_file`). |
 | `write_fs`, `write_file` | file-write | absolute paths | Creating, modifying or removing a tree or one path. |
 | `exec_fs`, `exec_file` | file-exec | absolute paths | Executing anything within a tree or one path. |
-| `signal` | signal | targets | Signalling processes, relative to the confined process: `none`, `any`, `self`, `process-group` or `others`, see below. |
+| `signal` | signal | one target | Signalling processes, relative to the confined process: `none`, `any`, `self`, `process-group` or `others`, see below. |
 | `net_connect` | net-connect | `[network://]host:port` | Outbound connections. `network` is `tcp` or `udp` and defaults to both, `host` may be `*` and `port` may be `*`; IPv6 addresses are bracketed, as in `[::1]:443`. |
 
 The `signal` targets name which processes may be sent a signal:
 
 | Target | Permits signalling |
 |--------|--------------------|
-| `none` | no process; the same as having no `signal` permission, and cannot be combined with other targets. |
+| `none` | no process; the same as having no `signal` permission. |
 | `any` | any process, including the confined process itself. |
 | `self` | the confined process itself. |
 | `process-group` | the processes in the confined process's process group, which includes itself. |
 | `others` | any process other than the confined process itself, whether or not it is in its process group. |
 
-Several targets may be given, `signal(self, others)` being the same as `any`,
-and `!signal(others)` denies signalling anything but the process itself. A
+Exactly one target is given, since the targets already form a lattice: `self`
+is within `process-group`, and `process-group` and `others` together make up
+`any`, so any combination is another target. Several `signal` rules may be
+written, and `!signal(others)` denies signalling anything but the process
+itself. A
 request describes the process being signalled by exactly one relationship to the
 confined process: itself (`ToSelf`), another member of its process group
 (`ToGroupMember`) or a process outside it (`ToOutsider`).
