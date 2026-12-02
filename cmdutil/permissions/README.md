@@ -36,7 +36,7 @@ vocabulary like the rest, so that a program compiling a configuration
 without DefaultRegistry is told which functions it is missing rather than
 reporting them as unknown when a configuration uses one. See EssentialFuncs.
 
-### GroupAction, GroupEnv, GroupFile, GroupNet
+### GroupAction, GroupEnv, GroupFile, GroupNet, GroupSignal
 ```go
 const (
 	// GroupAction is the function by which one action invokes another.
@@ -47,6 +47,8 @@ const (
 	GroupFile = "file"
 	// GroupNet is the functions governing outbound network access.
 	GroupNet = "net"
+	// GroupSignal is the function governing the sending of signals.
+	GroupSignal = "signal"
 )
 ```
 The groups of essential permission functions. A group is a dimension of
@@ -114,6 +116,48 @@ const (
 The transport protocols a target may name. A target that names neither
 matches both, which is what a configuration usually means.
 
+### SignalNone, SignalAny, SignalSelf, SignalProcessGroup, SignalOthers
+```go
+const (
+	// SignalNone permits signalling no process. It is the same as having no
+	// signal permission, and is accepted so that a configuration can say so
+	// explicitly. It cannot be combined with other targets.
+	SignalNone = "none"
+	// SignalAny permits signalling any process, including the confined process
+	// itself.
+	SignalAny = "any"
+	// SignalSelf permits signalling the confined process itself.
+	SignalSelf = "self"
+	// SignalProcessGroup permits signalling the processes in the confined
+	// process's process group, which includes the process itself.
+	SignalProcessGroup = "process-group"
+	// SignalOthers permits signalling any process other than the confined
+	// process itself, whether or not it is in the same process group.
+	SignalOthers = "others"
+)
+```
+The processes a signal permission may name, as they are written in a
+configuration. They are relative to the confined process, which is the only
+frame of reference a configuration has.
+
+### ToSelf, ToGroupMember, ToOutsider
+```go
+const (
+	// ToSelf is the confined process itself.
+	ToSelf = "self"
+	// ToGroupMember is a process other than the confined process that is in its
+	// process group.
+	ToGroupMember = "group-member"
+	// ToOutsider is a process that is not in the confined process's process
+	// group.
+	ToOutsider = "outsider"
+)
+```
+The relationships a signalled process can have to the confined process,
+as they are reported in a SignalRequest. Unlike the targets of a permission
+they are mutually exclusive, so that every process is described by exactly
+one of them.
+
 ### FuncNetConnect
 ```go
 const FuncNetConnect = "net_connect"
@@ -121,6 +165,16 @@ const FuncNetConnect = "net_connect"
 FuncNetConnect is the canonical name of the outbound network permission
 function. It takes one or more targets in the form accepted by
 ParseNetTarget. See EssentialFuncs.
+
+### FuncSignal
+```go
+const FuncSignal = "signal"
+```
+FuncSignal is the canonical name of the signal permission function.
+It takes one or more of the targets below, and is part of the essential
+vocabulary: a platform implementation must register it, or refuse it with
+UnsupportedFuncs, so that a configuration is never accepted and its signal
+rules ignored. See EssentialFuncs.
 
 ### KindNetConnect
 ```go
@@ -133,6 +187,12 @@ because the programs this is for - confining a command that was asked to do
 something - have no business listening, and because a function that only one
 mechanism can enforce would be ignored everywhere else. An implementation
 that can confine inbound access registers its own function for it.
+
+### KindSignal
+```go
+const KindSignal = "signal"
+```
+KindSignal is the kind for sending a signal to a process.
 
 
 
@@ -159,6 +219,14 @@ ErrInvalidNetTarget = errors.New("invalid network target")
 ErrInvalidNetTarget is returned by ParseNetTarget for a target it cannot
 parse.
 
+### ErrInvalidSignalTarget
+```go
+ErrInvalidSignalTarget = errors.New("invalid signal target")
+
+```
+ErrInvalidSignalTarget is returned by ParseSignalTargets for a target it
+cannot parse.
+
 ### EssentialFuncs
 ```go
 EssentialFuncs = []EssentialFunc{
@@ -177,6 +245,8 @@ EssentialFuncs = []EssentialFunc{
 	{Name: FuncExecFile, Kind: KindFileExec, Group: GroupFile},
 
 	{Name: FuncNetConnect, Kind: KindNetConnect, Group: GroupNet},
+
+	{Name: FuncSignal, Kind: KindSignal, Group: GroupSignal},
 }
 
 ```
@@ -199,8 +269,10 @@ registry, where a configuration using it names the platform it needs;
 put here, it would be silently ignored everywhere else. That is why the
 filesystem has three operations rather than the dozen a given mechanism
 distinguishes, why the network has outbound connections and not inbound
-ones, and why process control - which no two mechanisms describe alike - is
-left to the implementations.
+ones, why signals are described by the relationship of their target to the
+confined process rather than by process or signal number, and why the rest
+of process control - which no two mechanisms describe alike - is left to the
+implementations.
 
 Registering from this table rather than from a list of literals is
 what makes "must provide" checkable in an implementation's own tests;
@@ -1003,6 +1075,73 @@ true and the matching reason on the first match.
 
 
 
+### Type SignalRequest
+```go
+type SignalRequest struct {
+	Target string
+}
+```
+SignalRequest asks whether a signal may be sent to a process that has the
+relationship Target, one of ToSelf, ToGroupMember or ToOutsider, to the
+confined process.
+
+### Methods
+
+```go
+func (SignalRequest) Kind() string
+```
+Kind returns KindSignal.
+
+
+
+
+### Type SignalTargets
+```go
+type SignalTargets []string
+```
+SignalTargets is the set of processes that one signal expression permits:
+the validated, canonical targets of its arguments, in the order written and
+without duplicates. It is empty for SignalNone.
+
+It is shared so that the targets mean the same thing wherever they are
+enforced. An implementation that cannot enforce one of them, for example
+because its mechanism has no notion of a process group, rejects the
+configuration rather than enforcing less than was written.
+
+### Functions
+
+```go
+func ParseSignalTargets(args ...string) (SignalTargets, error)
+```
+ParseSignalTargets validates the arguments of a signal expression, each of
+which must be one of SignalNone, SignalAny, SignalSelf, SignalProcessGroup
+or SignalOthers.
+
+
+
+### Methods
+
+```go
+func (t SignalTargets) Includes(target string) bool
+```
+Includes reports whether the target, one of the Signal constants other than
+SignalNone, was named.
+
+
+```go
+func (t SignalTargets) Matches(req SignalRequest) bool
+```
+Matches reports whether req is a signal that the targets permit.
+
+
+```go
+func (t SignalTargets) String() string
+```
+String renders the targets as they are written in a configuration.
+
+
+
+
 
 
 ## Examples
@@ -1044,6 +1183,7 @@ actions:
         - env_set('MODE=sandboxed')
         - read_fs('/usr/share/doc')
         - net_connect('127.0.0.1:8080')
+        - signal(self, process-group)
 ```
 
 ### Structure
@@ -1115,7 +1255,24 @@ Regular expression arguments are unanchored searches and must not be empty.
 | `read_fs`, `read_file` | file-read | absolute paths | Reading a directory tree (`_fs`) or exactly one path (`_file`). |
 | `write_fs`, `write_file` | file-write | absolute paths | Creating, modifying or removing a tree or one path. |
 | `exec_fs`, `exec_file` | file-exec | absolute paths | Executing anything within a tree or one path. |
+| `signal` | signal | targets | Signalling processes, relative to the confined process: `none`, `any`, `self`, `process-group` or `others`, see below. |
 | `net_connect` | net-connect | `[network://]host:port` | Outbound connections. `network` is `tcp` or `udp` and defaults to both, `host` may be `*` and `port` may be `*`; IPv6 addresses are bracketed, as in `[::1]:443`. |
+
+The `signal` targets name which processes may be sent a signal:
+
+| Target | Permits signalling |
+|--------|--------------------|
+| `none` | no process; the same as having no `signal` permission, and cannot be combined with other targets. |
+| `any` | any process, including the confined process itself. |
+| `self` | the confined process itself. |
+| `process-group` | the processes in the confined process's process group, which includes itself. |
+| `others` | any process other than the confined process itself, whether or not it is in its process group. |
+
+Several targets may be given, `signal(self, others)` being the same as `any`,
+and `!signal(others)` denies signalling anything but the process itself. A
+request describes the process being signalled by exactly one relationship to the
+confined process: itself (`ToSelf`), another member of its process group
+(`ToGroupMember`) or a process outside it (`ToOutsider`).
 
 The environment of an allowed command is the host environment reduced to the
 variables matching an `env_allow` and no `env_rm`, with the `env_set` and

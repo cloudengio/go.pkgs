@@ -29,6 +29,7 @@ actions:
         - env_set('MODE=sandboxed')
         - read_fs('/usr/share/doc')
         - net_connect('127.0.0.1:8080')
+        - signal(self, process-group)
 ```
 
 ### Structure
@@ -100,7 +101,24 @@ Regular expression arguments are unanchored searches and must not be empty.
 | `read_fs`, `read_file` | file-read | absolute paths | Reading a directory tree (`_fs`) or exactly one path (`_file`). |
 | `write_fs`, `write_file` | file-write | absolute paths | Creating, modifying or removing a tree or one path. |
 | `exec_fs`, `exec_file` | file-exec | absolute paths | Executing anything within a tree or one path. |
+| `signal` | signal | targets | Signalling processes, relative to the confined process: `none`, `any`, `self`, `process-group` or `others`, see below. |
 | `net_connect` | net-connect | `[network://]host:port` | Outbound connections. `network` is `tcp` or `udp` and defaults to both, `host` may be `*` and `port` may be `*`; IPv6 addresses are bracketed, as in `[::1]:443`. |
+
+The `signal` targets name which processes may be sent a signal:
+
+| Target | Permits signalling |
+|--------|--------------------|
+| `none` | no process; the same as having no `signal` permission, and cannot be combined with other targets. |
+| `any` | any process, including the confined process itself. |
+| `self` | the confined process itself. |
+| `process-group` | the processes in the confined process's process group, which includes itself. |
+| `others` | any process other than the confined process itself, whether or not it is in its process group. |
+
+Several targets may be given, `signal(self, others)` being the same as `any`,
+and `!signal(others)` denies signalling anything but the process itself. A
+request describes the process being signalled by exactly one relationship to the
+confined process: itself (`ToSelf`), another member of its process group
+(`ToGroupMember`) or a process outside it (`ToOutsider`).
 
 The environment of an allowed command is the host environment reduced to the
 variables matching an `env_allow` and no `env_rm`, with the `env_set` and
