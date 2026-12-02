@@ -39,7 +39,7 @@ actions:
 	if err != nil {
 		panic(err)
 	}
-	pol, err := cfg.Compile(ctx)
+	pol, err := cfg.Compile(ctx, permissions.DefaultRegistry(), permissions.UnsupportedFuncs())
 	if err != nil {
 		panic(err)
 	}
@@ -114,7 +114,7 @@ actions:
 	custom := &permissions.Registry{}
 	permissions.Register(custom, "net", newExampleNetPerm)
 
-	pol, err := cfg.Compile(ctx, permissions.DefaultRegistry(), custom)
+	pol, err := cfg.Compile(ctx, permissions.DefaultRegistry(), custom, permissions.UnsupportedFuncs())
 	if err != nil {
 		panic(err)
 	}
@@ -146,7 +146,7 @@ func ExampleParseJSON() {
 	if err != nil {
 		panic(err)
 	}
-	pol, err := cfg.Compile(ctx)
+	pol, err := cfg.Compile(ctx, permissions.DefaultRegistry(), permissions.UnsupportedFuncs())
 	if err != nil {
 		panic(err)
 	}
@@ -178,7 +178,7 @@ actions:
 	if err != nil {
 		panic(err)
 	}
-	pol, err := cfg.Compile(ctx)
+	pol, err := cfg.Compile(ctx, permissions.DefaultRegistry(), permissions.UnsupportedFuncs())
 	if err != nil {
 		panic(err)
 	}

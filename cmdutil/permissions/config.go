@@ -23,7 +23,7 @@ import (
 // Config defines named permission sets and allow/deny action rules.
 type Config struct {
 	Permissions map[string][]string `yaml:"permissions,omitempty" json:"permissions,omitempty"`
-	Actions     ActionsConfig       `yaml:"actions" json:"actions,omitempty"`
+	Actions     ActionsConfig       `yaml:"actions" json:"actions"`
 }
 
 // ActionsConfig groups deny and allow action specifications.
@@ -43,7 +43,10 @@ type ActionSpec struct {
 
 // ActionMatch specifies how a command line (argv) is matched, either via a
 // single regular expression against the joined command line (Command), or via
-// per-token regular expressions for Program and Args.
+// per-token regular expressions for Program and Args. Command is an unanchored
+// search, so should use ^ and $ as needed, whereas Program and each of Args
+// must match the whole of their token. If Args is specified the number of
+// arguments must match exactly.
 type ActionMatch struct {
 	Command string   `yaml:"command,omitempty" json:"command,omitempty"`
 	Program string   `yaml:"program,omitempty" json:"program,omitempty"`

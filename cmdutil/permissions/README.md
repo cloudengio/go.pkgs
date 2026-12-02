@@ -61,7 +61,14 @@ type ActionMatch struct {
 ```
 ActionMatch specifies how a command line (argv) is matched, either via
 a single regular expression against the joined command line (Command),
+<<<<<<< HEAD
+or via per-token regular expressions for Program and Args. Command is an
+unanchored search, so should use ^ and $ as needed, whereas Program and each
+of Args must match the whole of their token. If Args is specified the number
+of arguments must match exactly.
+=======
 or via per-token regular expressions for Program and Args.
+>>>>>>> main
 
 ### Methods
 
@@ -102,6 +109,11 @@ type ActionPermission struct {
 }
 ```
 ActionPermission matches ActionRequest command lines or action names.
+<<<<<<< HEAD
+As for all regular expression permissions, patterns are unanchored searches:
+use ^ and $ to match whole names. Empty patterns are rejected.
+=======
+>>>>>>> main
 
 ### Methods
 
@@ -178,7 +190,11 @@ ActionsConfig groups deny and allow action specifications.
 ```go
 type Config struct {
 	Permissions map[string][]string `yaml:"permissions,omitempty" json:"permissions,omitempty"`
+<<<<<<< HEAD
+	Actions     ActionsConfig       `yaml:"actions" json:"actions"`
+=======
 	Actions     ActionsConfig       `yaml:"actions" json:"actions,omitempty"`
+>>>>>>> main
 }
 ```
 Config defines named permission sets and allow/deny action rules.
@@ -304,7 +320,12 @@ type EnvFilePermission struct {
 }
 ```
 EnvFilePermission loads environment variables from one or more .env files
+<<<<<<< HEAD
+using cmdutil/envfile. The files are read once, when the configuration is
+compiled, so later changes to them are not seen by the resulting Policy.
+=======
 using cmdutil/envfile.
+>>>>>>> main
 
 ### Methods
 
