@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"cloudeng.io/cmdutil/cmdjson"
@@ -556,5 +557,68 @@ actions:
 		if dec, err := pol.CheckAction(t.Context(), argv, nil); err != nil || !dec.Allowed {
 			t.Errorf("expected %v allowed when args omitted: %+v, err=%v", argv, dec, err)
 		}
+	}
+}
+
+func TestStructuredMatchAnchored(t *testing.T) {
+	ctx := context.Background()
+	cfg, err := permissions.ParseYAML([]byte(`
+actions:
+  allow:
+    - name: git
+      match: {program: git, args: [status]}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := cfg.Compile(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for argv, want := range map[string]bool{
+		"git status":          true,
+		"/usr/bin/git status": false,
+		"digit status":        false,
+		"git status-all":      false,
+		"git status extra":    false,
+	} {
+		dec, err := p.CheckAction(ctx, strings.Fields(argv), nil)
+		if err != nil || dec.Allowed != want {
+			t.Errorf("%q: got %v, want %v, err=%v", argv, dec.Allowed, want, err)
+		}
+	}
+}
+
+func TestCompileRejectsIneffectiveConfig(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct{ name, spec, msg string }{
+		{"empty regex", "actions:\n  allow:\n    - match: ls\n      permissions: [\"env_allow('')\"]\n", "empty regex"},
+		{"negated env_set", "actions:\n  allow:\n    - match: ls\n      permissions: [\"!env_set('A=1')\"]\n", "cannot negate"},
+		{"deny permissions", "actions:\n  deny:\n    - match: rm\n      permissions: [\"env_allow('X')\"]\n", "deny actions cannot have permissions"},
+	} {
+		cfg, err := permissions.ParseYAML([]byte(tc.spec))
+		if err != nil {
+			t.Fatalf("%v: %v", tc.name, err)
+		}
+		_, err = cfg.Compile(ctx)
+		if err == nil || !strings.Contains(err.Error(), tc.msg) {
+			t.Errorf("%v: got %v, want error containing %q", tc.name, err, tc.msg)
+		}
+	}
+}
+
+func TestUnnamedDenyReason(t *testing.T) {
+	ctx := context.Background()
+	cfg, err := permissions.ParseYAML([]byte("actions:\n  deny:\n    - match: '^rm'\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := cfg.Compile(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec, err := p.CheckAction(ctx, []string{"rm", "x"}, nil)
+	if err != nil || dec.Allowed || strings.Contains(dec.Reason, `""`) {
+		t.Errorf("unexpected: %+v, %v", dec, err)
 	}
 }

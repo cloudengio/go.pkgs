@@ -21,7 +21,10 @@ type parsedExpr struct {
 //	[!]func(arg1, arg2, ...)
 //
 // Arguments may be single-quoted ('...'), double-quoted ("..."), or unquoted
-// tokens not containing commas, parentheses, or quotes.
+// tokens not containing commas, parentheses, or quotes. Within quotes, \\ and
+// an escaped quote yield a single character, whereas other escapes, such as
+// \s or \., are preserved for use in regular expressions: a literal backslash
+// in a regular expression therefore requires four backslashes.
 func parseExpr(raw string) (parsedExpr, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -69,8 +72,12 @@ func isValidIdent(s string) bool {
 	return true
 }
 
+func isSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r'
+}
+
 func skipSpace(s string, i int) int {
-	for i < len(s) && unicode.IsSpace(rune(s[i])) {
+	for i < len(s) && isSpace(s[i]) {
 		i++
 	}
 	return i

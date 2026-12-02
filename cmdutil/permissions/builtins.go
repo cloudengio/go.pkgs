@@ -7,6 +7,7 @@ package permissions
 import (
 	"context"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -59,6 +60,9 @@ func compileRegexps(name string, args ...any) (regexpRuleSet, error) {
 	}
 	regexps := make([]*regexp.Regexp, len(patterns))
 	for i, p := range patterns {
+		if p == "" {
+			return regexpRuleSet{}, fmt.Errorf("%s: empty regex", name)
+		}
 		re, err := regexp.Compile(p)
 		if err != nil {
 			return regexpRuleSet{}, fmt.Errorf("%s: invalid regex %q: %w", name, p, err)
@@ -87,7 +91,18 @@ func (r regexpRuleSet) matchAny(s string) (bool, string) {
 	return false, ""
 }
 
-// ActionPermission matches ActionRequest command lines or action names.
+func (r regexpRuleSet) matchEnv(req Request) (bool, string, error) {
+	e, ok := req.(EnvRequest)
+	if !ok {
+		return false, "", nil
+	}
+	ok, pat := r.matchAny(e.Name)
+	return ok, pat, nil
+}
+
+// ActionPermission matches ActionRequest command lines or action names. As
+// for all regular expression permissions, patterns are unanchored searches:
+// use ^ and $ to match whole names. Empty patterns are rejected.
 type ActionPermission struct{ regexpRuleSet }
 
 // Kind returns KindAction.
@@ -121,12 +136,7 @@ func (*EnvAllowPermission) Kind() string { return KindEnv }
 
 // Match reports whether req.Name matches any configured regex.
 func (p *EnvAllowPermission) Match(_ context.Context, req Request) (bool, string, error) {
-	r, ok := req.(EnvRequest)
-	if !ok {
-		return false, "", nil
-	}
-	ok, pat := p.matchAny(r.Name)
-	return ok, pat, nil
+	return p.matchEnv(req)
 }
 
 // EnvRemovePermission matches EnvRequest names to strip from the environment.
@@ -139,21 +149,12 @@ func (*EnvRemovePermission) defaultDeny() bool { return true }
 
 // Match reports whether req.Name matches any configured regex.
 func (p *EnvRemovePermission) Match(_ context.Context, req Request) (bool, string, error) {
-	r, ok := req.(EnvRequest)
-	if !ok {
-		return false, "", nil
-	}
-	ok, pat := p.matchAny(r.Name)
-	return ok, pat, nil
-}
-
-type envPair struct {
-	key, val string
+	return p.matchEnv(req)
 }
 
 // EnvSetPermission sets explicit KEY=VALUE environment entries for an action.
 type EnvSetPermission struct {
-	pairs []envPair
+	vars map[string]string
 }
 
 // Kind returns KindEnv.
@@ -166,62 +167,58 @@ func (*EnvSetPermission) Match(context.Context, Request) (bool, string, error) {
 
 // ApplyEnv sets all configured KEY=VALUE pairs in env.
 func (p *EnvSetPermission) ApplyEnv(env map[string]string) {
-	for _, kv := range p.pairs {
-		env[kv.key] = kv.val
-	}
+	maps.Copy(env, p.vars)
 }
 
 // Vars returns a copy of the configured KEY=VALUE map.
 func (p *EnvSetPermission) Vars() map[string]string {
-	out := make(map[string]string, len(p.pairs))
-	for _, kv := range p.pairs {
-		out[kv.key] = kv.val
-	}
-	return out
+	return maps.Clone(p.vars)
 }
 
-func newActionPerm(_ context.Context, args ...any) (*ActionPermission, error) {
-	rs, err := compileRegexps("action", args...)
-	if err != nil {
-		return nil, err
+// newRegexpPerm returns a factory that compiles its arguments, which must be
+// non-empty regular expressions, and wraps them using wrap.
+func newRegexpPerm[T Permission](name string, wrap func(regexpRuleSet) T) registry.New[T] {
+	return func(_ context.Context, args ...any) (T, error) {
+		rs, err := compileRegexps(name, args...)
+		if err != nil {
+			var zero T
+			return zero, err
+		}
+		return wrap(rs), nil
 	}
-	return &ActionPermission{regexpRuleSet: rs}, nil
 }
 
-func newEnvAllow(_ context.Context, args ...any) (*EnvAllowPermission, error) {
-	rs, err := compileRegexps("env_allow", args...)
-	if err != nil {
-		return nil, err
-	}
-	return &EnvAllowPermission{regexpRuleSet: rs}, nil
-}
-
-func newEnvRemove(_ context.Context, args ...any) (*EnvRemovePermission, error) {
-	rs, err := compileRegexps("env_rm", args...)
-	if err != nil {
-		return nil, err
-	}
-	return &EnvRemovePermission{regexpRuleSet: rs}, nil
-}
+var (
+	newActionPerm = newRegexpPerm("action", func(rs regexpRuleSet) *ActionPermission {
+		return &ActionPermission{rs}
+	})
+	newEnvAllow = newRegexpPerm("env_allow", func(rs regexpRuleSet) *EnvAllowPermission {
+		return &EnvAllowPermission{rs}
+	})
+	newEnvRemove = newRegexpPerm("env_rm", func(rs regexpRuleSet) *EnvRemovePermission {
+		return &EnvRemovePermission{rs}
+	})
+)
 
 func newEnvSet(_ context.Context, args ...any) (*EnvSetPermission, error) {
 	raw := registry.ConvertAnyArgs[string](args...)
 	if len(raw) == 0 {
 		return nil, fmt.Errorf("env_set requires at least one KEY=VALUE argument")
 	}
-	pairs := make([]envPair, len(raw))
-	for i, s := range raw {
+	vars := make(map[string]string, len(raw))
+	for _, s := range raw {
 		k, v, ok := strings.Cut(s, "=")
 		if !ok || k == "" {
 			return nil, fmt.Errorf("env_set: invalid entry %q: expected KEY=VALUE", s)
 		}
-		pairs[i] = envPair{key: k, val: v}
+		vars[k] = v
 	}
-	return &EnvSetPermission{pairs: pairs}, nil
+	return &EnvSetPermission{vars: vars}, nil
 }
 
 // EnvFilePermission loads environment variables from one or more .env files
-// using cmdutil/envfile.
+// using cmdutil/envfile. The files are read once, when the configuration is
+// compiled, so later changes to them are not seen by the resulting Policy.
 type EnvFilePermission struct {
 	files []string
 	vars  map[string]string
@@ -237,9 +234,7 @@ func (*EnvFilePermission) Match(context.Context, Request) (bool, string, error) 
 
 // ApplyEnv sets all variables loaded from the configured .env files in env.
 func (p *EnvFilePermission) ApplyEnv(env map[string]string) {
-	for k, v := range p.vars {
-		env[k] = v
-	}
+	maps.Copy(env, p.vars)
 }
 
 // Files returns a copy of the configured .env file paths.
@@ -249,14 +244,13 @@ func (p *EnvFilePermission) Files() []string {
 
 // Vars returns a copy of the variables loaded from the .env files.
 func (p *EnvFilePermission) Vars() map[string]string {
-	out := make(map[string]string, len(p.vars))
-	for k, v := range p.vars {
-		out[k] = v
-	}
-	return out
+	return maps.Clone(p.vars)
 }
 
-func newEnvFile(_ context.Context, args ...any) (*EnvFilePermission, error) {
+func newEnvFile(ctx context.Context, args ...any) (*EnvFilePermission, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	files := registry.ConvertAnyArgs[string](args...)
 	if len(files) == 0 {
 		return nil, fmt.Errorf("env_file requires at least one filename argument")
@@ -267,9 +261,7 @@ func newEnvFile(_ context.Context, args ...any) (*EnvFilePermission, error) {
 		if err != nil {
 			return nil, fmt.Errorf("env_file %q: %w", f, err)
 		}
-		for k, v := range parsed {
-			vars[k] = v
-		}
+		maps.Copy(vars, parsed)
 	}
 	return &EnvFilePermission{files: files, vars: vars}, nil
 }

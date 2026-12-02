@@ -6,10 +6,11 @@ package permissions
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 )
 
@@ -82,11 +83,7 @@ func (ps *PermissionSet) FilterEnv(ctx context.Context, environ []string) ([]str
 	for _, s := range Of[EnvSetter](ps.Allow.Rules) {
 		s.ApplyEnv(kept)
 	}
-	keys := make([]string, 0, len(kept))
-	for k := range kept {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(kept))
 	out := make([]string, len(keys))
 	for i, k := range keys {
 		out[i] = k + "=" + kept[k]
@@ -120,14 +117,21 @@ type compiledMatcher struct {
 	args    []*regexp.Regexp
 }
 
+// compileToken compiles pattern so that it must match a whole argv token.
+func compileToken(pattern string) (*regexp.Regexp, error) {
+	return regexp.Compile(`^(?:` + pattern + `)$`)
+}
+
+// compileActionMatch compiles m. Command is an unanchored search over the
+// joined command line, whereas Program and Args must each match a whole token.
 func compileActionMatch(m ActionMatch) (compiledMatcher, error) {
 	hasCmd := m.Command != ""
 	hasStruct := m.Program != "" || m.Args != nil
 	if !hasCmd && !hasStruct {
-		return compiledMatcher{}, fmt.Errorf("action match must specify command or program/args")
+		return compiledMatcher{}, errors.New("action match must specify command or program/args")
 	}
 	if hasCmd && hasStruct {
-		return compiledMatcher{}, fmt.Errorf("action match cannot specify both command and program/args")
+		return compiledMatcher{}, errors.New("action match cannot specify both command and program/args")
 	}
 	var cm compiledMatcher
 	if hasCmd {
@@ -139,9 +143,9 @@ func compileActionMatch(m ActionMatch) (compiledMatcher, error) {
 		return cm, nil
 	}
 	if m.Program == "" {
-		return compiledMatcher{}, fmt.Errorf("action match.program must not be empty when args are specified")
+		return compiledMatcher{}, errors.New("action match.program must not be empty when args are specified")
 	}
-	re, err := regexp.Compile(m.Program)
+	re, err := compileToken(m.Program)
 	if err != nil {
 		return compiledMatcher{}, fmt.Errorf("invalid match.program %q: %w", m.Program, err)
 	}
@@ -149,7 +153,7 @@ func compileActionMatch(m ActionMatch) (compiledMatcher, error) {
 	if m.Args != nil {
 		cm.args = make([]*regexp.Regexp, len(m.Args))
 		for i, a := range m.Args {
-			are, err := regexp.Compile(a)
+			are, err := compileToken(a)
 			if err != nil {
 				return compiledMatcher{}, fmt.Errorf("invalid match.args[%d] %q: %w", i, a, err)
 			}
@@ -199,7 +203,7 @@ type Policy struct {
 // supplied, DefaultRegistry() is used.
 func (c *Config) Compile(ctx context.Context, regs ...*Registry) (*Policy, error) {
 	if c == nil {
-		return nil, fmt.Errorf("config must not be nil")
+		return nil, errors.New("config must not be nil")
 	}
 	if len(regs) == 0 {
 		regs = []*Registry{DefaultRegistry()}
@@ -210,7 +214,7 @@ func (c *Config) Compile(ctx context.Context, regs ...*Registry) (*Policy, error
 		resolved: make(map[string]*PermissionSet),
 		visiting: make(map[string]bool),
 	}
-	for name := range c.Permissions {
+	for _, name := range slices.Sorted(maps.Keys(c.Permissions)) {
 		if _, err := comp.resolveNamed(ctx, name); err != nil {
 			return nil, err
 		}
@@ -243,6 +247,9 @@ func (comp *compiler) compileActions(ctx context.Context, specs []ActionSpec, wi
 			}
 			seenNames[spec.Name] = true
 		}
+		if !withPerms && len(spec.Permissions) > 0 {
+			return nil, fmt.Errorf("action[%d] (%s): deny actions cannot have permissions", i, spec.Name)
+		}
 		matcher, err := compileActionMatch(spec.Match)
 		if err != nil {
 			return nil, fmt.Errorf("action[%d] (%s): %w", i, spec.Name, err)
@@ -253,8 +260,6 @@ func (comp *compiler) compileActions(ctx context.Context, specs []ActionSpec, wi
 			if err != nil {
 				return nil, fmt.Errorf("action[%d] (%s): %w", i, spec.Name, err)
 			}
-		} else {
-			perms = &PermissionSet{}
 		}
 		out = append(out, compiledAction{
 			name:    spec.Name,
@@ -294,37 +299,14 @@ func (comp *compiler) compileList(ctx context.Context, exprs []string) (*Permiss
 			return nil, err
 		}
 		if expr.name == "use" {
-			if expr.deny {
-				return nil, fmt.Errorf("cannot negate use(...) in %q", raw)
-			}
-			if len(expr.args) == 0 {
-				return nil, fmt.Errorf("use() requires at least one permission name")
-			}
-			for _, ref := range expr.args {
-				sub, err := comp.resolveNamed(ctx, ref)
-				if err != nil {
-					return nil, err
-				}
-				ps.Deny.Rules = append(ps.Deny.Rules, sub.Deny.Rules...)
-				ps.Allow.Rules = append(ps.Allow.Rules, sub.Allow.Rules...)
+			if err := comp.compileUse(ctx, ps, expr, raw); err != nil {
+				return nil, err
 			}
 			continue
 		}
-		factory := lookupFactory(expr.name, comp.regs)
-		if factory == nil {
-			return nil, fmt.Errorf("unknown permission function %q", expr.name)
-		}
-		anyArgs := make([]any, len(expr.args))
-		for i, a := range expr.args {
-			anyArgs[i] = a
-		}
-		perm, err := factory(ctx, anyArgs...)
+		perm, isDeny, err := comp.compilePermission(ctx, expr, raw)
 		if err != nil {
 			return nil, err
-		}
-		isDeny := expr.deny
-		if dd, ok := perm.(defaultDenier); ok && dd.defaultDeny() {
-			isDeny = !isDeny
 		}
 		if isDeny {
 			ps.Deny.Rules = append(ps.Deny.Rules, perm)
@@ -335,16 +317,64 @@ func (comp *compiler) compileList(ctx context.Context, exprs []string) (*Permiss
 	return ps, nil
 }
 
+// compileUse appends the rules of the named permissions referenced by expr to ps.
+func (comp *compiler) compileUse(ctx context.Context, ps *PermissionSet, expr parsedExpr, raw string) error {
+	if expr.deny {
+		return fmt.Errorf("cannot negate use(...) in %q", raw)
+	}
+	if len(expr.args) == 0 {
+		return errors.New("use() requires at least one permission name")
+	}
+	for _, ref := range expr.args {
+		sub, err := comp.resolveNamed(ctx, ref)
+		if err != nil {
+			return err
+		}
+		ps.Deny.Rules = append(ps.Deny.Rules, sub.Deny.Rules...)
+		ps.Allow.Rules = append(ps.Allow.Rules, sub.Allow.Rules...)
+	}
+	return nil
+}
+
+// compilePermission creates the Permission for expr and reports whether it is
+// a deny rule.
+func (comp *compiler) compilePermission(ctx context.Context, expr parsedExpr, raw string) (Permission, bool, error) {
+	factory := lookupFactory(expr.name, comp.regs)
+	if factory == nil {
+		return nil, false, fmt.Errorf("unknown permission function %q in %q", expr.name, raw)
+	}
+	anyArgs := make([]any, len(expr.args))
+	for i, a := range expr.args {
+		anyArgs[i] = a
+	}
+	perm, err := factory(ctx, anyArgs...)
+	if err != nil {
+		return nil, false, fmt.Errorf("%q: %w", raw, err)
+	}
+	if _, ok := perm.(EnvSetter); ok && expr.deny {
+		return nil, false, fmt.Errorf("cannot negate %s in %q", expr.name, raw)
+	}
+	isDeny := expr.deny
+	if dd, ok := perm.(defaultDenier); ok && dd.defaultDeny() {
+		isDeny = !isDeny
+	}
+	return perm, isDeny, nil
+}
+
 // CheckAction evaluates argv against the policy's deny actions and then its
 // allow actions, returning a Decision containing the requested Argv, filtered
 // Env, and granted/denied Permission instances.
 func (p *Policy) CheckAction(ctx context.Context, argv, environ []string) (Decision, error) {
 	if act, ok := matchActions(p.deny, argv); ok {
+		reason := "denied by a deny action"
+		if act.name != "" {
+			reason = fmt.Sprintf("denied by action %q", act.name)
+		}
 		return Decision{
 			Allowed: false,
 			Action:  act.name,
 			Argv:    slices.Clone(argv),
-			Reason:  fmt.Sprintf("denied by action %q", act.name),
+			Reason:  reason,
 		}, nil
 	}
 	if act, ok := matchActions(p.allow, argv); ok {
