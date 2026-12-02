@@ -95,11 +95,38 @@ func TestStrictParsingErrors(t *testing.T) {
 	if _, err := permissions.ParseYAML([]byte("unknown_field: true\n")); err == nil {
 		t.Fatal("expected error for unknown YAML field")
 	}
+	if _, err := permissions.ParseYAML([]byte("actions:\n  allow:\n    - match:\n        program: '^ls$'\n        unknown: 1\n")); err == nil {
+		t.Fatal("expected error for unknown YAML field in match")
+	}
 	if _, err := permissions.ParseJSON([]byte(`{"unknown_field": true}`)); err == nil {
 		t.Fatal("expected error for unknown JSON field")
 	}
 	if _, err := permissions.ParseJSON([]byte(`{}` + `{"extra": 1}`)); err == nil {
 		t.Fatal("expected error for trailing JSON data")
+	}
+}
+
+func TestYAMLAnchorInActionMatch(t *testing.T) {
+	const spec = `
+vars:
+  prog: &prog '^mytool$'
+actions:
+  allow:
+    - name: anchored
+      match:
+        program: *prog
+        args: ['^status$']
+`
+	cfg, err := permissions.ParseYAML([]byte(spec), cmdyaml.WithYAMLVariables("vars"))
+	if err != nil {
+		t.Fatalf("ParseYAML with anchor failed: %v", err)
+	}
+	pol, err := cfg.Compile(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dec, err := pol.CheckAction(t.Context(), []string{"mytool", "status"}, nil); err != nil || !dec.Allowed {
+		t.Errorf("expected anchored match allowed: %+v, err=%v", dec, err)
 	}
 }
 
@@ -473,5 +500,61 @@ func TestYAMLParserWithExpandMapping(t *testing.T) {
 	}
 	if d, err := jsonDec.Check(t.Context(), permissions.ActionRequest{Argv: []string{"echo", "/srv/json"}}); err != nil || !d.Allowed {
 		t.Errorf("expected /srv/json allowed via cmdjson.WithExpandMapping: %+v, err=%v", d, err)
+	}
+}
+
+func TestActionMatchEmptyVsOmittedArgs(t *testing.T) {
+	const spec = `
+actions:
+  allow:
+    - name: no-args
+      match:
+        program: '^tool$'
+        args: []
+    - name: any-args
+      match:
+        program: '^anytool$'
+`
+	cfg, err := permissions.ParseYAML([]byte(spec))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Round-trip through JSON and YAML must preserve empty args vs omitted args.
+	var jsonBuf bytes.Buffer
+	if err := cfg.WriteJSON(&jsonBuf); err != nil {
+		t.Fatal(err)
+	}
+	fromJSON, err := permissions.ParseJSON(jsonBuf.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var yamlBuf bytes.Buffer
+	if err := fromJSON.WriteYAML(&yamlBuf); err != nil {
+		t.Fatal(err)
+	}
+	roundTripped, err := permissions.ParseYAML(yamlBuf.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pol, err := roundTripped.Compile(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Explicit args: [] allows zero arguments and rejects any argument.
+	if dec, err := pol.CheckAction(t.Context(), []string{"tool"}, nil); err != nil || !dec.Allowed {
+		t.Errorf("expected tool with 0 args allowed: %+v, err=%v", dec, err)
+	}
+	if dec, err := pol.CheckAction(t.Context(), []string{"tool", "--dangerous"}, nil); err != nil || dec.Allowed {
+		t.Errorf("expected tool --dangerous denied when args: []: %+v, err=%v", dec, err)
+	}
+
+	// Omitted args allows zero or arbitrary arguments.
+	for _, argv := range [][]string{{"anytool"}, {"anytool", "--flag", "val"}} {
+		if dec, err := pol.CheckAction(t.Context(), argv, nil); err != nil || !dec.Allowed {
+			t.Errorf("expected %v allowed when args omitted: %+v, err=%v", argv, dec, err)
+		}
 	}
 }

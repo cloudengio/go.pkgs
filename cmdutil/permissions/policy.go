@@ -122,7 +122,7 @@ type compiledMatcher struct {
 
 func compileActionMatch(m ActionMatch) (compiledMatcher, error) {
 	hasCmd := m.Command != ""
-	hasStruct := m.Program != "" || len(m.Args) > 0
+	hasStruct := m.Program != "" || m.Args != nil
 	if !hasCmd && !hasStruct {
 		return compiledMatcher{}, fmt.Errorf("action match must specify command or program/args")
 	}
@@ -146,13 +146,15 @@ func compileActionMatch(m ActionMatch) (compiledMatcher, error) {
 		return compiledMatcher{}, fmt.Errorf("invalid match.program %q: %w", m.Program, err)
 	}
 	cm.program = re
-	cm.args = make([]*regexp.Regexp, len(m.Args))
-	for i, a := range m.Args {
-		are, err := regexp.Compile(a)
-		if err != nil {
-			return compiledMatcher{}, fmt.Errorf("invalid match.args[%d] %q: %w", i, a, err)
+	if m.Args != nil {
+		cm.args = make([]*regexp.Regexp, len(m.Args))
+		for i, a := range m.Args {
+			are, err := regexp.Compile(a)
+			if err != nil {
+				return compiledMatcher{}, fmt.Errorf("invalid match.args[%d] %q: %w", i, a, err)
+			}
+			cm.args[i] = are
 		}
-		cm.args[i] = are
 	}
 	return cm, nil
 }
@@ -167,7 +169,7 @@ func (cm compiledMatcher) match(argv []string) bool {
 	if !cm.program.MatchString(argv[0]) {
 		return false
 	}
-	if len(cm.args) > 0 {
+	if cm.args != nil {
 		if len(argv)-1 != len(cm.args) {
 			return false
 		}

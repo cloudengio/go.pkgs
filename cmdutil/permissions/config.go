@@ -51,9 +51,26 @@ type ActionMatch struct {
 }
 
 type actionMatchStruct struct {
-	Command string   `yaml:"command,omitempty" json:"command,omitempty"`
-	Program string   `yaml:"program,omitempty" json:"program,omitempty"`
-	Args    []string `yaml:"args,omitempty" json:"args,omitempty"`
+	Command string    `yaml:"command,omitempty" json:"command,omitempty"`
+	Program string    `yaml:"program,omitempty" json:"program,omitempty"`
+	Args    *[]string `yaml:"args,omitempty" json:"args,omitempty"`
+}
+
+func (raw actionMatchStruct) toMatch() ActionMatch {
+	m := ActionMatch{Command: raw.Command, Program: raw.Program}
+	if raw.Args != nil {
+		m.Args = *raw.Args
+	}
+	return m
+}
+
+func (m ActionMatch) toStruct() actionMatchStruct {
+	s := actionMatchStruct{Command: m.Command, Program: m.Program}
+	if m.Args != nil {
+		args := m.Args
+		s.Args = &args
+	}
+	return s
 }
 
 // UnmarshalYAML decodes either a scalar regex string or a structured
@@ -70,28 +87,29 @@ func (m *ActionMatch) UnmarshalYAML(value *yaml.Node) error {
 	if value.Kind != yaml.MappingNode {
 		return fmt.Errorf("match must be a string or mapping")
 	}
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		key := value.Content[i].Value
+		switch key {
+		case "command", "program", "args":
+		default:
+			return fmt.Errorf("field %s not found in type permissions.ActionMatch", key)
+		}
+	}
 	var raw actionMatchStruct
-	dec := yaml.NewDecoder(bytes.NewReader(mustMarshalNode(value)))
-	dec.KnownFields(true)
-	if err := dec.Decode(&raw); err != nil {
+	if err := value.Decode(&raw); err != nil {
 		return err
 	}
-	*m = ActionMatch(raw)
+	*m = raw.toMatch()
 	return nil
-}
-
-func mustMarshalNode(n *yaml.Node) []byte {
-	b, _ := yaml.Marshal(n)
-	return b
 }
 
 // MarshalYAML encodes a Command-only match as a scalar string, or as a mapping
 // when Program or Args are set.
 func (m ActionMatch) MarshalYAML() (any, error) {
-	if m.Program == "" && len(m.Args) == 0 {
+	if m.Program == "" && m.Args == nil {
 		return m.Command, nil
 	}
-	return actionMatchStruct(m), nil
+	return m.toStruct(), nil
 }
 
 // UnmarshalJSON decodes either a JSON string or a structured
@@ -115,17 +133,17 @@ func (m *ActionMatch) UnmarshalJSON(data []byte) error {
 	if err := dec.Decode(&raw); err != nil {
 		return err
 	}
-	*m = ActionMatch(raw)
+	*m = raw.toMatch()
 	return nil
 }
 
 // MarshalJSON encodes a Command-only match as a JSON string, or as an object
 // when Program or Args are set.
 func (m ActionMatch) MarshalJSON() ([]byte, error) {
-	if m.Program == "" && len(m.Args) == 0 {
+	if m.Program == "" && m.Args == nil {
 		return json.Marshal(m.Command)
 	}
-	return json.Marshal(actionMatchStruct(m))
+	return json.Marshal(m.toStruct())
 }
 
 // ParseYAML strictly parses spec into a Config, forwarding opts to
