@@ -1,0 +1,560 @@
+// Copyright 2026 cloudeng llc. All rights reserved.
+// Use of this source code is governed by the Apache-2.0
+// license that can be found in the LICENSE file.
+
+package permissions_test
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"testing"
+
+	"cloudeng.io/cmdutil/cmdjson"
+	"cloudeng.io/cmdutil/cmdyaml"
+	"cloudeng.io/cmdutil/permissions"
+	"cloudeng.io/cmdutil/registry"
+)
+
+const testYAML = `
+permissions:
+  go-env:
+    - env_allow('^GO.*$', '^PATH$')
+    - env_rm('^AWS_.*$', '.*TOKEN.*')
+  git-runner:
+    - use('go-env')
+    - action('^git\s+(status|diff|log)(\s+.*)?$')
+    - '!action("^git\\s+push\\b")'
+
+actions:
+  deny:
+    - match: '^rm\s+-rf\b'
+    - name: no-push
+      match: '^git\s+push\b'
+  allow:
+    - name: inspect
+      match: '^mytool\s+inspect(\s+.*)?$'
+      permissions:
+        - use('go-env', 'git-runner')
+        - env_allow('^MYTOOL_DEBUG$')
+        - env_rm('^SSH_AUTH_SOCK$')
+        - env_set('MYTOOL_MODE=sandboxed')
+    - match:
+        program: '^ls$'
+        args: ['^-la$']
+      permissions:
+        - use('go-env')
+`
+
+func TestYAMLAndJSONRoundTrip(t *testing.T) {
+	cfg, err := permissions.ParseYAML([]byte(testYAML))
+	if err != nil {
+		t.Fatalf("ParseYAML failed: %v", err)
+	}
+
+	var jsonBuf bytes.Buffer
+	if err := cfg.WriteJSON(&jsonBuf); err != nil {
+		t.Fatalf("WriteJSON failed: %v", err)
+	}
+	fromJSON, err := permissions.ParseJSON(jsonBuf.Bytes())
+	if err != nil {
+		t.Fatalf("ParseJSON failed: %v\njson:\n%s", err, jsonBuf.String())
+	}
+
+	var yamlBuf bytes.Buffer
+	if err := fromJSON.WriteYAML(&yamlBuf); err != nil {
+		t.Fatalf("WriteYAML failed: %v", err)
+	}
+	roundTripped, err := permissions.ParseYAML(yamlBuf.Bytes())
+	if err != nil {
+		t.Fatalf("ParseYAML round-trip failed: %v\nyaml:\n%s", err, yamlBuf.String())
+	}
+	if _, err := roundTripped.Compile(t.Context()); err != nil {
+		t.Fatalf("Compile after round-trip failed: %v", err)
+	}
+
+	// File-based YAML parsing.
+	dir := t.TempDir()
+	path := filepath.Join(dir, "policy.yaml")
+	if err := os.WriteFile(path, []byte(testYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fromFile, err := permissions.ParseYAMLFiles(t.Context(), []string{path})
+	if err != nil {
+		t.Fatalf("ParseYAMLFiles failed: %v", err)
+	}
+	if _, err := fromFile.Compile(t.Context()); err != nil {
+		t.Fatalf("Compile fromFile failed: %v", err)
+	}
+}
+
+func TestStrictParsingErrors(t *testing.T) {
+	if _, err := permissions.ParseYAML([]byte("unknown_field: true\n")); err == nil {
+		t.Fatal("expected error for unknown YAML field")
+	}
+	if _, err := permissions.ParseYAML([]byte("actions:\n  allow:\n    - match:\n        program: '^ls$'\n        unknown: 1\n")); err == nil {
+		t.Fatal("expected error for unknown YAML field in match")
+	}
+	if _, err := permissions.ParseJSON([]byte(`{"unknown_field": true}`)); err == nil {
+		t.Fatal("expected error for unknown JSON field")
+	}
+	if _, err := permissions.ParseJSON([]byte(`{}` + `{"extra": 1}`)); err == nil {
+		t.Fatal("expected error for trailing JSON data")
+	}
+}
+
+func TestYAMLAnchorInActionMatch(t *testing.T) {
+	const spec = `
+vars:
+  prog: &prog '^mytool$'
+actions:
+  allow:
+    - name: anchored
+      match:
+        program: *prog
+        args: ['^status$']
+`
+	cfg, err := permissions.ParseYAML([]byte(spec), cmdyaml.WithYAMLVariables("vars"))
+	if err != nil {
+		t.Fatalf("ParseYAML with anchor failed: %v", err)
+	}
+	pol, err := cfg.Compile(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dec, err := pol.CheckAction(t.Context(), []string{"mytool", "status"}, nil); err != nil || !dec.Allowed {
+		t.Errorf("expected anchored match allowed: %+v, err=%v", dec, err)
+	}
+}
+
+func mustCompileTestPolicy(t *testing.T) *permissions.Policy {
+	t.Helper()
+	cfg, err := permissions.ParseYAML([]byte(testYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol, err := cfg.Compile(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pol
+}
+
+func TestPolicyCheckActionAndEnv(t *testing.T) {
+	ctx := t.Context()
+	pol := mustCompileTestPolicy(t)
+
+	hostEnv := []string{
+		"PATH=/usr/bin",
+		"GOPATH=/go",
+		"AWS_SECRET=xyz",
+		"GITHUB_TOKEN=abc",
+		"SSH_AUTH_SOCK=/tmp/agent.sock",
+		"MYTOOL_DEBUG=1",
+		"UNRELATED=ignored",
+	}
+
+	// Denied by actions.deny.
+	dec, err := pol.CheckAction(ctx, []string{"rm", "-rf", "/"}, hostEnv)
+	if err != nil || dec.Allowed || !slices.Equal(dec.Argv, []string{"rm", "-rf", "/"}) {
+		t.Fatalf("unexpected rm -rf decision: %+v, err=%v", dec, err)
+	}
+
+	// Denied by default when no allow matches.
+	dec, err = pol.CheckAction(ctx, []string{"ls", "/tmp"}, hostEnv)
+	if err != nil || dec.Allowed {
+		t.Fatalf("expected unmatched ls /tmp to be denied: %+v, err=%v", dec, err)
+	}
+
+	// Allowed by structured {program, args} matcher (anonymous action).
+	dec, err = pol.CheckAction(ctx, []string{"ls", "-la"}, hostEnv)
+	if err != nil || !dec.Allowed || dec.Action != "" {
+		t.Fatalf("expected anonymous ls -la to be allowed, got %+v, err=%v", dec, err)
+	}
+
+	// Allowed by inspect action.
+	argv := []string{"mytool", "inspect", "/workspace"}
+	dec, err = pol.CheckAction(ctx, argv, hostEnv)
+	if err != nil || !dec.Allowed || dec.Action != "inspect" || !slices.Equal(dec.Argv, argv) {
+		t.Fatalf("unexpected inspect decision: %+v, err=%v", dec, err)
+	}
+
+	wantEnv := []string{
+		"GOPATH=/go",
+		"MYTOOL_DEBUG=1",
+		"MYTOOL_MODE=sandboxed",
+		"PATH=/usr/bin",
+	}
+	if !slices.Equal(dec.Env, wantEnv) {
+		t.Errorf("got Env %v, want %v", dec.Env, wantEnv)
+	}
+}
+
+func TestPolicyCheckPermissions(t *testing.T) {
+	ctx := t.Context()
+	pol := mustCompileTestPolicy(t)
+	dec, err := pol.CheckAction(ctx, []string{"mytool", "inspect", "/workspace"}, nil)
+	if err != nil || !dec.Allowed {
+		t.Fatalf("CheckAction failed: %+v, err=%v", dec, err)
+	}
+
+	for _, tc := range []struct {
+		req  permissions.Request
+		want bool
+	}{
+		{permissions.ActionRequest{Argv: []string{"git", "status"}}, true},
+		{permissions.ActionRequest{Argv: []string{"git", "push", "origin"}}, false},
+		{permissions.ActionRequest{Argv: []string{"curl", "https://example.com"}}, false},
+		{permissions.EnvRequest{Name: "GOPATH"}, true},
+		{permissions.EnvRequest{Name: "AWS_SECRET"}, false},
+	} {
+		d, err := dec.Check(ctx, tc.req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.Allowed != tc.want {
+			t.Errorf("Check(%#v) = %v, want %v (reason: %s)", tc.req, d.Allowed, tc.want, d.Reason)
+		}
+	}
+
+	// Generic extraction of built-in concrete types (go-env is included
+	// both directly and transitively via git-runner).
+	envAllows := permissions.AllowOf[*permissions.EnvAllowPermission](dec)
+	envDenies := permissions.DenyOf[*permissions.EnvRemovePermission](dec)
+	if len(envAllows) != 3 || len(envDenies) != 3 {
+		t.Errorf("got %d allow and %d deny env permissions, want 3 each", len(envAllows), len(envDenies))
+	}
+}
+
+// Custom extension permission + OS-backend interface demonstration.
+type networkRequest struct{ HostPort string }
+
+func (networkRequest) Kind() string { return "network" }
+
+type seatbeltRule interface {
+	permissions.Permission
+	SeatbeltRules(deny bool) []string
+}
+
+type networkPerm struct {
+	patterns []string
+	re       []*regexp.Regexp
+}
+
+func (n *networkPerm) Kind() string { return "network" }
+
+func (n *networkPerm) Match(_ context.Context, req permissions.Request) (bool, string, error) {
+	nr, ok := req.(networkRequest)
+	if !ok {
+		return false, "", nil
+	}
+	for i, r := range n.re {
+		if r.MatchString(nr.HostPort) {
+			return true, n.patterns[i], nil
+		}
+	}
+	return false, "", nil
+}
+
+func (n *networkPerm) SeatbeltRules(deny bool) []string {
+	op := "allow"
+	if deny {
+		op = "deny"
+	}
+	out := make([]string, len(n.patterns))
+	for i, p := range n.patterns {
+		out[i] = "(" + op + " network-outbound " + p + ")"
+	}
+	return out
+}
+
+func newNetworkPerm(_ context.Context, args ...any) (*networkPerm, error) {
+	patterns := registry.ConvertAnyArgs[string](args...)
+	re := make([]*regexp.Regexp, len(patterns))
+	for i, p := range patterns {
+		c, err := regexp.Compile(p)
+		if err != nil {
+			return nil, err
+		}
+		re[i] = c
+	}
+	return &networkPerm{patterns: patterns, re: re}, nil
+}
+
+func TestCustomExtensionAndTypedRegistries(t *testing.T) {
+	const extYAML = `
+actions:
+  allow:
+    - name: fetch
+      match: '^fetch\b'
+      permissions:
+        - env_allow('^PATH$')
+        - network('^api\.github\.com:443$')
+        - '!network("^169\\.254\\.")'
+`
+	cfg, err := permissions.ParseYAML([]byte(extYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Register concrete *networkPerm into a typed registry and adapt it with RegistryOf.
+	extReg := &registry.T[seatbeltRule]{}
+	extReg.Register("network", func(ctx context.Context, args ...any) (seatbeltRule, error) {
+		return newNetworkPerm(ctx, args...)
+	})
+
+	// Also verify direct permissions.Register with concrete *networkPerm.
+	directReg := &permissions.Registry{}
+	permissions.Register(directReg, "network", newNetworkPerm)
+
+	for _, regs := range [][]*permissions.Registry{
+		{permissions.DefaultRegistry(), permissions.RegistryOf(extReg)},
+		{permissions.DefaultRegistry(), directReg},
+	} {
+		pol, err := cfg.Compile(t.Context(), regs...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dec, err := pol.CheckAction(t.Context(), []string{"fetch"}, nil)
+		if err != nil || !dec.Allowed {
+			t.Fatalf("CheckAction failed: %+v, err=%v", dec, err)
+		}
+
+		d, err := dec.Check(t.Context(), networkRequest{HostPort: "api.github.com:443"})
+		if err != nil || !d.Allowed {
+			t.Errorf("expected api.github.com:443 allowed, got %+v, err=%v", d, err)
+		}
+		d, err = dec.Check(t.Context(), networkRequest{HostPort: "169.254.169.254:80"})
+		if err != nil || d.Allowed {
+			t.Errorf("expected metadata IP denied, got %+v, err=%v", d, err)
+		}
+
+		var rules []string
+		for _, p := range permissions.AllowOf[seatbeltRule](dec) {
+			rules = append(rules, p.SeatbeltRules(false)...)
+		}
+		for _, p := range permissions.DenyOf[seatbeltRule](dec) {
+			rules = append(rules, p.SeatbeltRules(true)...)
+		}
+		wantRules := []string{
+			`(allow network-outbound ^api\.github\.com:443$)`,
+			`(deny network-outbound ^169\.254\.)`,
+		}
+		if !slices.Equal(rules, wantRules) {
+			t.Errorf("got seatbelt rules %v, want %v", rules, wantRules)
+		}
+	}
+}
+
+func TestCompileErrors(t *testing.T) {
+	for _, spec := range []string{
+		`
+permissions:
+  a: ["use('b')"]
+  b: ["use('a')"]
+`,
+		`
+actions:
+  allow:
+    - match: '^a$'
+      permissions: ["use('missing')"]
+`,
+		`
+actions:
+  allow:
+    - match: '^a$'
+      permissions: ["unknown_fn('x')"]
+`,
+		`
+actions:
+  allow:
+    - match: '^a$'
+      permissions: ["action('unterminated)"]
+`,
+		`
+actions:
+  allow:
+    - name: dup
+      match: '^a$'
+    - name: dup
+      match: '^b$'
+`,
+	} {
+		cfg, err := permissions.ParseYAML([]byte(spec))
+		if err != nil {
+			t.Fatalf("ParseYAML unexpected error: %v\nspec:\n%s", err, spec)
+		}
+		if _, err := cfg.Compile(t.Context()); err == nil {
+			t.Errorf("expected Compile error for spec:\n%s", spec)
+		}
+	}
+}
+
+func TestEnvFilePermissionAndYAMLParser(t *testing.T) {
+	dir := t.TempDir()
+	env1 := filepath.Join(dir, "base.env")
+	env2 := filepath.Join(dir, "override.env")
+	if err := os.WriteFile(env1, []byte("WORKSPACE=/repo\nMODE=dev\nSHARED=from1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(env2, []byte("SHARED=from2\nEXTRA=ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	spec := "actions:\n  allow:\n    - name: build\n      match: '^make(\\s+.*)?$'\n      permissions:\n" +
+		"        - action('^go\\s+test(\\s+${WORKSPACE})?$')\n" +
+		"        - env_allow('^PATH$')\n" +
+		"        - env_file('" + env1 + "', '" + env2 + "')\n" +
+		"        - env_set('MODE=override')\n"
+
+	mapping, err := cmdyaml.ExpandMappingFromEnvFiles(env1, env2)
+	if err != nil {
+		t.Fatalf("ExpandMappingFromEnvFiles failed: %v", err)
+	}
+	cfg, err := permissions.ParseYAML([]byte(spec), cmdyaml.WithExpandMapping(mapping))
+	if err != nil {
+		t.Fatalf("ParseYAML failed: %v", err)
+	}
+	pol, err := cfg.Compile(t.Context())
+	if err != nil {
+		t.Fatalf("Compile failed: %v", err)
+	}
+
+	dec, err := pol.CheckAction(t.Context(), []string{"make", "test"}, []string{"PATH=/usr/bin", "IGNORED=1"})
+	if err != nil || !dec.Allowed {
+		t.Fatalf("CheckAction failed: %+v, err=%v", dec, err)
+	}
+	wantEnv := []string{
+		"EXTRA=ok",
+		"MODE=override",
+		"PATH=/usr/bin",
+		"SHARED=from2",
+		"WORKSPACE=/repo",
+	}
+	if !slices.Equal(dec.Env, wantEnv) {
+		t.Errorf("got Env %v, want %v", dec.Env, wantEnv)
+	}
+
+	d, err := dec.Check(t.Context(), permissions.ActionRequest{Argv: []string{"go", "test", "/repo"}})
+	if err != nil || !d.Allowed {
+		t.Errorf("expected expanded WORKSPACE action allowed: %+v, err=%v", d, err)
+	}
+	envPerms := permissions.AllowOf[*permissions.EnvFilePermission](dec)
+	if len(envPerms) != 1 || !slices.Equal(envPerms[0].Files(), []string{env1, env2}) {
+		t.Errorf("unexpected EnvFilePermission: %+v", envPerms)
+	}
+	if _, err := cmdyaml.ExpandMappingFromEnvFiles(filepath.Join(dir, "missing.env")); err == nil {
+		t.Fatal("expected error for missing .env file")
+	}
+}
+
+func TestYAMLParserWithExpandMapping(t *testing.T) {
+	// Direct mapping function without a .env file.
+	mapCfg, err := permissions.ParseYAML(
+		[]byte("actions:\n  allow:\n    - match: '^cat\\b'\n      permissions:\n        - action('^echo\\s+${ROOT}$')\n"),
+		cmdyaml.WithExpandMapping(func(k string) string {
+			if k == "ROOT" {
+				return "/srv/app"
+			}
+			return ""
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapPol, err := mapCfg.Compile(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapDec, err := mapPol.CheckAction(t.Context(), []string{"cat", "/srv/app/x"}, nil)
+	if err != nil || !mapDec.Allowed {
+		t.Fatalf("CheckAction failed: %+v, err=%v", mapDec, err)
+	}
+	if d, err := mapDec.Check(t.Context(), permissions.ActionRequest{Argv: []string{"echo", "/srv/app"}}); err != nil || !d.Allowed {
+		t.Errorf("expected /srv/app allowed via WithExpandMapping: %+v, err=%v", d, err)
+	}
+
+	// JSON variable expansion via cmdjson.WithExpandMapping.
+	jsonCfg, err := permissions.ParseJSON(
+		[]byte(`{"actions":{"allow":[{"match":"^cat\\b","permissions":["action('^echo\\s+${ROOT}$')"]}]}}`),
+		cmdjson.WithExpandMapping(func(k string) string {
+			if k == "ROOT" {
+				return "/srv/json"
+			}
+			return ""
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jsonPol, err := jsonCfg.Compile(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	jsonDec, err := jsonPol.CheckAction(t.Context(), []string{"cat", "/srv/json/x"}, nil)
+	if err != nil || !jsonDec.Allowed {
+		t.Fatalf("JSON CheckAction failed: %+v, err=%v", jsonDec, err)
+	}
+	if d, err := jsonDec.Check(t.Context(), permissions.ActionRequest{Argv: []string{"echo", "/srv/json"}}); err != nil || !d.Allowed {
+		t.Errorf("expected /srv/json allowed via cmdjson.WithExpandMapping: %+v, err=%v", d, err)
+	}
+}
+
+func TestActionMatchEmptyVsOmittedArgs(t *testing.T) {
+	const spec = `
+actions:
+  allow:
+    - name: no-args
+      match:
+        program: '^tool$'
+        args: []
+    - name: any-args
+      match:
+        program: '^anytool$'
+`
+	cfg, err := permissions.ParseYAML([]byte(spec))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Round-trip through JSON and YAML must preserve empty args vs omitted args.
+	var jsonBuf bytes.Buffer
+	if err := cfg.WriteJSON(&jsonBuf); err != nil {
+		t.Fatal(err)
+	}
+	fromJSON, err := permissions.ParseJSON(jsonBuf.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var yamlBuf bytes.Buffer
+	if err := fromJSON.WriteYAML(&yamlBuf); err != nil {
+		t.Fatal(err)
+	}
+	roundTripped, err := permissions.ParseYAML(yamlBuf.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pol, err := roundTripped.Compile(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Explicit args: [] allows zero arguments and rejects any argument.
+	if dec, err := pol.CheckAction(t.Context(), []string{"tool"}, nil); err != nil || !dec.Allowed {
+		t.Errorf("expected tool with 0 args allowed: %+v, err=%v", dec, err)
+	}
+	if dec, err := pol.CheckAction(t.Context(), []string{"tool", "--dangerous"}, nil); err != nil || dec.Allowed {
+		t.Errorf("expected tool --dangerous denied when args: []: %+v, err=%v", dec, err)
+	}
+
+	// Omitted args allows zero or arbitrary arguments.
+	for _, argv := range [][]string{{"anytool"}, {"anytool", "--flag", "val"}} {
+		if dec, err := pol.CheckAction(t.Context(), argv, nil); err != nil || !dec.Allowed {
+			t.Errorf("expected %v allowed when args omitted: %+v, err=%v", argv, dec, err)
+		}
+	}
+}
