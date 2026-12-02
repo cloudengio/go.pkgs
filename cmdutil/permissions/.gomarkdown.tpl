@@ -1,0 +1,3 @@
+{{godoc}}
+
+{{include "config.md"}}
