@@ -41,24 +41,23 @@ permissions:
     - action('^git\s+(status|diff|log)(\s+.*)?$')
     - '!action("^git\\s+push\\b")'
 
-actions:
-  deny:
-    - match: '^rm\s+-rf\b'
-    - name: no-push
-      match: '^git\s+push\b'
-  allow:
-    - name: inspect
-      match: '^mytool\s+inspect(\s+.*)?$'
-      permissions:
-        - use('go-env', 'git-runner')
-        - env_allow('^MYTOOL_DEBUG$')
-        - env_rm('^SSH_AUTH_SOCK$')
-        - env_set('MYTOOL_MODE=sandboxed')
-    - match:
-        program: '^ls$'
-        args: ['^-la$']
-      permissions:
-        - use('go-env')
+deny:
+  - match: '^rm\s+-rf\b'
+  - name: no-push
+    match: '^git\s+push\b'
+allow:
+  - name: inspect
+    match: '^mytool\s+inspect(\s+.*)?$'
+    permissions:
+      - use('go-env', 'git-runner')
+      - env_allow('^MYTOOL_DEBUG$')
+      - env_rm('^SSH_AUTH_SOCK$')
+      - env_set('MYTOOL_MODE=sandboxed')
+  - match:
+      program: '^ls$'
+      args: ['^-la$']
+    permissions:
+      - use('go-env')
 `
 
 func TestYAMLAndJSONRoundTrip(t *testing.T) {
@@ -107,7 +106,7 @@ func TestStrictParsingErrors(t *testing.T) {
 	if _, err := permissions.ParseYAML([]byte("unknown_field: true\n")); err == nil {
 		t.Fatal("expected error for unknown YAML field")
 	}
-	if _, err := permissions.ParseYAML([]byte("actions:\n  allow:\n    - match:\n        program: '^ls$'\n        unknown: 1\n")); err == nil {
+	if _, err := permissions.ParseYAML([]byte("allow:\n  - match:\n      program: '^ls$'\n      unknown: 1\n")); err == nil {
 		t.Fatal("expected error for unknown YAML field in match")
 	}
 	if _, err := permissions.ParseJSON([]byte(`{"unknown_field": true}`)); err == nil {
@@ -122,12 +121,11 @@ func TestYAMLAnchorInActionMatch(t *testing.T) {
 	const spec = `
 vars:
   prog: &prog '^mytool$'
-actions:
-  allow:
-    - name: anchored
-      match:
-        program: *prog
-        args: ['^status$']
+allow:
+  - name: anchored
+    match:
+      program: *prog
+      args: ['^status$']
 `
 	cfg, err := permissions.ParseYAML([]byte(spec), cmdyaml.WithYAMLVariables("vars"))
 	if err != nil {
@@ -298,14 +296,13 @@ func newNetworkPerm(_ context.Context, args ...any) (*networkPerm, error) {
 
 func TestCustomExtensionAndTypedRegistries(t *testing.T) {
 	const extYAML = `
-actions:
-  allow:
-    - name: fetch
-      match: '^fetch\b'
-      permissions:
-        - env_allow('^PATH$')
-        - network('^api\.github\.com:443$')
-        - '!network("^169\\.254\\.")'
+allow:
+  - name: fetch
+    match: '^fetch\b'
+    permissions:
+      - env_allow('^PATH$')
+      - network('^api\.github\.com:443$')
+      - '!network("^169\\.254\\.")'
 `
 	cfg, err := permissions.ParseYAML([]byte(extYAML))
 	if err != nil {
@@ -369,30 +366,26 @@ permissions:
   b: ["use('a')"]
 `,
 		`
-actions:
-  allow:
-    - match: '^a$'
-      permissions: ["use('missing')"]
+allow:
+  - match: '^a$'
+    permissions: ["use('missing')"]
 `,
 		`
-actions:
-  allow:
-    - match: '^a$'
-      permissions: ["unknown_fn('x')"]
+allow:
+  - match: '^a$'
+    permissions: ["unknown_fn('x')"]
 `,
 		`
-actions:
-  allow:
-    - match: '^a$'
-      permissions: ["action('unterminated)"]
+allow:
+  - match: '^a$'
+    permissions: ["action('unterminated)"]
 `,
 		`
-actions:
-  allow:
-    - name: dup
-      match: '^a$'
-    - name: dup
-      match: '^b$'
+allow:
+  - name: dup
+    match: '^a$'
+  - name: dup
+    match: '^b$'
 `,
 	} {
 		cfg, err := permissions.ParseYAML([]byte(spec))
@@ -416,11 +409,11 @@ func TestEnvFilePermissionAndYAMLParser(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	spec := "actions:\n  allow:\n    - name: build\n      match: '^make(\\s+.*)?$'\n      permissions:\n" +
-		"        - action('^go\\s+test(\\s+${WORKSPACE})?$')\n" +
-		"        - env_allow('^PATH$')\n" +
-		"        - env_file('" + env1 + "', '" + env2 + "')\n" +
-		"        - env_set('MODE=override')\n"
+	spec := "allow:\n  - name: build\n    match: '^make(\\s+.*)?$'\n    permissions:\n" +
+		"      - action('^go\\s+test(\\s+${WORKSPACE})?$')\n" +
+		"      - env_allow('^PATH$')\n" +
+		"      - env_file('" + env1 + "', '" + env2 + "')\n" +
+		"      - env_set('MODE=override')\n"
 
 	mapping, err := cmdyaml.ExpandMappingFromEnvFiles(env1, env2)
 	if err != nil {
@@ -466,7 +459,7 @@ func TestEnvFilePermissionAndYAMLParser(t *testing.T) {
 func TestYAMLParserWithExpandMapping(t *testing.T) {
 	// Direct mapping function without a .env file.
 	mapCfg, err := permissions.ParseYAML(
-		[]byte("actions:\n  allow:\n    - match: '^cat\\b'\n      permissions:\n        - action('^echo\\s+${ROOT}$')\n"),
+		[]byte("allow:\n  - match: '^cat\\b'\n    permissions:\n        - action('^echo\\s+${ROOT}$')\n"),
 		cmdyaml.WithExpandMapping(func(k string) string {
 			if k == "ROOT" {
 				return "/srv/app"
@@ -491,7 +484,7 @@ func TestYAMLParserWithExpandMapping(t *testing.T) {
 
 	// JSON variable expansion via cmdjson.WithExpandMapping.
 	jsonCfg, err := permissions.ParseJSON(
-		[]byte(`{"actions":{"allow":[{"match":"^cat\\b","permissions":["action('^echo\\s+${ROOT}$')"]}]}}`),
+		[]byte(`{"allow":[{"match":"^cat\\b","permissions":["action('^echo\\s+${ROOT}$')"]}]}`),
 		cmdjson.WithExpandMapping(func(k string) string {
 			if k == "ROOT" {
 				return "/srv/json"
@@ -517,15 +510,14 @@ func TestYAMLParserWithExpandMapping(t *testing.T) {
 
 func TestActionMatchEmptyVsOmittedArgs(t *testing.T) {
 	const spec = `
-actions:
-  allow:
-    - name: no-args
-      match:
-        program: '^tool$'
-        args: []
-    - name: any-args
-      match:
-        program: '^anytool$'
+allow:
+  - name: no-args
+    match:
+      program: '^tool$'
+      args: []
+  - name: any-args
+    match:
+      program: '^anytool$'
 `
 	cfg, err := permissions.ParseYAML([]byte(spec))
 	if err != nil {
@@ -574,10 +566,9 @@ actions:
 func TestStructuredMatchAnchored(t *testing.T) {
 	ctx := context.Background()
 	cfg, err := permissions.ParseYAML([]byte(`
-actions:
-  allow:
-    - name: git
-      match: {program: git, args: [status]}
+allow:
+  - name: git
+    match: {program: git, args: [status]}
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -603,9 +594,9 @@ actions:
 func TestCompileRejectsIneffectiveConfig(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct{ name, spec, msg string }{
-		{"empty regex", "actions:\n  allow:\n    - match: ls\n      permissions: [\"env_allow('')\"]\n", "empty regex"},
-		{"negated env_set", "actions:\n  allow:\n    - match: ls\n      permissions: [\"!env_set('A=1')\"]\n", "cannot negate"},
-		{"deny permissions", "actions:\n  deny:\n    - match: rm\n      permissions: [\"env_allow('X')\"]\n", "deny actions cannot have permissions"},
+		{"empty regex", "allow:\n  - match: ls\n    permissions: [\"env_allow('')\"]\n", "empty regex"},
+		{"negated env_set", "allow:\n  - match: ls\n    permissions: [\"!env_set('A=1')\"]\n", "cannot negate"},
+		{"deny permissions", "deny:\n  - match: rm\n    permissions: [\"env_allow('X')\"]\n", "deny actions cannot have permissions"},
 	} {
 		cfg, err := permissions.ParseYAML([]byte(tc.spec))
 		if err != nil {
@@ -620,7 +611,7 @@ func TestCompileRejectsIneffectiveConfig(t *testing.T) {
 
 func TestUnnamedDenyReason(t *testing.T) {
 	ctx := context.Background()
-	cfg, err := permissions.ParseYAML([]byte("actions:\n  deny:\n    - match: '^rm'\n"))
+	cfg, err := permissions.ParseYAML([]byte("deny:\n  - match: '^rm'\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -631,5 +622,76 @@ func TestUnnamedDenyReason(t *testing.T) {
 	dec, err := p.CheckAction(ctx, []string{"rm", "x"}, nil)
 	if err != nil || dec.Allowed || strings.Contains(dec.Reason, `""`) {
 		t.Errorf("unexpected: %+v, %v", dec, err)
+	}
+}
+
+func assertFileCheck(t *testing.T, dec permissions.Decision, op, path string, want bool) {
+	t.Helper()
+	d, err := dec.Check(t.Context(), permissions.FileRequest{Op: op, Path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Allowed != want {
+		t.Errorf("FileRequest(%s, %q) = %v, want %v", op, path, d.Allowed, want)
+	}
+}
+
+func TestConfigProgrammaticExtend(t *testing.T) {
+	base, err := permissions.ParseYAML([]byte(`
+allow:
+  - name: ls
+    match: '^ls\b'
+  - name: grep
+    match: '^grep\b'
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cwd := "/tmp/my project's dir"
+	cfg := base.Clone()
+	cfg.AddPermission("cwd",
+		permissions.Expr(permissions.FuncReadGlob, filepath.Join(cwd, "**")),
+		permissions.DenyExpr(permissions.FuncReadGlob, filepath.Join(cwd, ".git", "**")),
+	)
+	cfg.UseForAllAllow("cwd")
+	cfg.AddAllow(permissions.ActionSpec{
+		Name:  "cat",
+		Match: permissions.ActionMatch{Program: `^cat$`},
+	})
+	cfg.AddAllowPermission(permissions.Expr(permissions.FuncEnvAllow, "^PATH$"))
+	cfg.AddDeny(permissions.ActionSpec{
+		Name:  "no-rm",
+		Match: permissions.ActionMatch{Command: `^rm\b`},
+	})
+
+	ctx := t.Context()
+	pol, err := cfg.Compile(ctx, permissions.DefaultRegistry(), testRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(base.Allow) != 2 || len(base.Deny) != 0 || len(base.Permissions) != 0 {
+		t.Fatalf("base config was mutated: %+v", base)
+	}
+
+	for _, cmd := range [][]string{{"ls"}, {"grep", "foo"}} {
+		dec, err := pol.CheckAction(ctx, cmd, []string{"PATH=/bin"})
+		if err != nil || !dec.Allowed {
+			t.Fatalf("%v: %+v, err=%v", cmd, dec, err)
+		}
+		assertFileCheck(t, dec, permissions.KindFileRead, filepath.Join(cwd, "a.go"), true)
+		assertFileCheck(t, dec, permissions.KindFileRead, filepath.Join(cwd, ".git", "config"), false)
+	}
+	dec, err := pol.CheckAction(ctx, []string{"cat", "x"}, []string{"PATH=/bin"})
+	if err != nil || !dec.Allowed {
+		t.Fatalf("cat decision unexpected: %+v, err=%v", dec, err)
+	}
+	if !slices.Equal(dec.Env, []string{"PATH=/bin"}) {
+		t.Errorf("cat env = %v, want [PATH=/bin]", dec.Env)
+	}
+	denied, err := pol.CheckAction(ctx, []string{"rm", "x"}, nil)
+	if err != nil || denied.Allowed {
+		t.Errorf("expected rm denied: %+v, err=%v", denied, err)
 	}
 }

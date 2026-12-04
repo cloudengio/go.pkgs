@@ -31,17 +31,18 @@ const (
 // them and a configuration naming one is either enforced as written or
 // refused, never accepted and ignored. See EssentialFuncs.
 //
-// The _fs forms name a directory and everything below it; the _file forms name
-// exactly one path. Both take one or more absolute paths, and an
-// implementation is expected to reject a relative one when the configuration
-// is compiled rather than when a command is run.
+// The canonical names of the filesystem permission functions. The _glob forms
+// translate each pattern via ParseFileGlob to a regular expression and invoke
+// the corresponding _regex function; the _regex forms are part of the essential
+// vocabulary (see EssentialFuncs) and match cleaned paths against regular
+// expressions.
 const (
-	FuncReadFS    = "read_fs"
-	FuncReadFile  = "read_file"
-	FuncWriteFS   = "write_fs"
-	FuncWriteFile = "write_file"
-	FuncExecFS    = "exec_fs"
-	FuncExecFile  = "exec_file"
+	FuncReadGlob   = "read_glob"
+	FuncReadRegex  = "read_regex"
+	FuncWriteGlob  = "write_glob"
+	FuncWriteRegex = "write_regex"
+	FuncExecGlob   = "exec_glob"
+	FuncExecRegex  = "exec_regex"
 )
 
 // FileRequest asks whether Path may be accessed in the manner named by Op,

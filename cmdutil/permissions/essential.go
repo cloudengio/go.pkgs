@@ -26,8 +26,8 @@ var (
 
 // The groups of essential permission functions. A group is a dimension of a
 // command's access to the system, and is the unit a program implements or
-// declines as a whole: an implementation that enforced read_fs but not
-// write_fs would accept configurations whose writes it was never going to
+// declines as a whole: an implementation that enforced read_regex but not
+// write_regex would accept configurations whose writes it was never going to
 // confine.
 //
 // GroupAction and GroupEnv are implemented by this package, and are listed
@@ -62,10 +62,9 @@ type EssentialFunc struct {
 	// Builtin reports whether this package provides the function itself, via
 	// DefaultRegistry, rather than leaving it to a platform implementation.
 	Builtin bool
-	// Subtree reports whether each argument names a tree rather than an exact
-	// value. It distinguishes the _fs forms of the filesystem functions from
-	// the _file forms, and is meaningless for the other groups.
-	Subtree bool
+	// Regex reports whether each argument is a regular expression (parsed via
+	// ParseFileRegex).
+	Regex bool
 }
 
 // EssentialFuncs is the vocabulary a configuration may rely on existing: the
@@ -103,12 +102,9 @@ var EssentialFuncs = []EssentialFunc{
 	{Name: FuncEnvSet, Kind: KindEnv, Group: GroupEnv, Builtin: true},
 	{Name: FuncEnvFile, Kind: KindEnv, Group: GroupEnv, Builtin: true},
 
-	{Name: FuncReadFS, Kind: KindFileRead, Group: GroupFile, Subtree: true},
-	{Name: FuncReadFile, Kind: KindFileRead, Group: GroupFile},
-	{Name: FuncWriteFS, Kind: KindFileWrite, Group: GroupFile, Subtree: true},
-	{Name: FuncWriteFile, Kind: KindFileWrite, Group: GroupFile},
-	{Name: FuncExecFS, Kind: KindFileExec, Group: GroupFile, Subtree: true},
-	{Name: FuncExecFile, Kind: KindFileExec, Group: GroupFile},
+	{Name: FuncReadRegex, Kind: KindFileRead, Group: GroupFile, Builtin: true, Regex: true},
+	{Name: FuncWriteRegex, Kind: KindFileWrite, Group: GroupFile, Builtin: true, Regex: true},
+	{Name: FuncExecRegex, Kind: KindFileExec, Group: GroupFile, Builtin: true, Regex: true},
 
 	{Name: FuncNetConnect, Kind: KindNetConnect, Group: GroupNet},
 

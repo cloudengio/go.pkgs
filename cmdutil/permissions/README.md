@@ -52,9 +52,9 @@ const (
 )
 ```
 The groups of essential permission functions. A group is a dimension of
-a command's access to the system, and is the unit a program implements
-or declines as a whole: an implementation that enforced read_fs but not
-write_fs would accept configurations whose writes it was never going to
+a command's access to the system, and is the unit a program implements or
+declines as a whole: an implementation that enforced read_regex but not
+write_regex would accept configurations whose writes it was never going to
 confine.
 
 GroupAction and GroupEnv are implemented by this package, and are listed
@@ -85,15 +85,15 @@ Three operations rather than more, because they are the three every
 mechanism worth targeting can express, and a kind that only one platform can
 enforce would be silently ignored on the others.
 
-### FuncReadFS, FuncReadFile, FuncWriteFS, FuncWriteFile, FuncExecFS, FuncExecFile
+### FuncReadGlob, FuncReadRegex, FuncWriteGlob, FuncWriteRegex, FuncExecGlob, FuncExecRegex
 ```go
 const (
-	FuncReadFS    = "read_fs"
-	FuncReadFile  = "read_file"
-	FuncWriteFS   = "write_fs"
-	FuncWriteFile = "write_file"
-	FuncExecFS    = "exec_fs"
-	FuncExecFile  = "exec_file"
+	FuncReadGlob   = "read_glob"
+	FuncReadRegex  = "read_regex"
+	FuncWriteGlob  = "write_glob"
+	FuncWriteRegex = "write_regex"
+	FuncExecGlob   = "exec_glob"
+	FuncExecRegex  = "exec_regex"
 )
 ```
 The canonical names of the filesystem permission functions. They are part
@@ -101,10 +101,11 @@ of the essential vocabulary, so a platform implementation must register
 all of them and a configuration naming one is either enforced as written or
 refused, never accepted and ignored. See EssentialFuncs.
 
-The _fs forms name a directory and everything below it; the _file forms
-name exactly one path. Both take one or more absolute paths, and an
-implementation is expected to reject a relative one when the configuration
-is compiled rather than when a command is run.
+The canonical names of the filesystem permission functions. The _glob
+forms translate each pattern via ParseFileGlob to a regular expression and
+invoke the corresponding _regex function; the _regex forms are part of the
+essential vocabulary (see EssentialFuncs) and match cleaned paths against
+regular expressions.
 
 ### NetTCP, NetUDP
 ```go
@@ -187,6 +188,15 @@ ErrFuncUnsupported = errors.New("permission function is not supported by this pr
 
 ```
 
+### ErrInvalidFileGlob, ErrInvalidFileRegex
+```go
+// ErrInvalidFileGlob is returned by ParseFileGlob for a pattern it cannot parse.
+ErrInvalidFileGlob = errors.New("invalid file glob")
+// ErrInvalidFileRegex is returned by ParseFileRegex for a pattern it cannot compile.
+ErrInvalidFileRegex = errors.New("invalid file regex")
+
+```
+
 ### ErrInvalidNetTarget
 ```go
 ErrInvalidNetTarget = errors.New("invalid network target")
@@ -213,12 +223,9 @@ EssentialFuncs = []EssentialFunc{
 	{Name: FuncEnvSet, Kind: KindEnv, Group: GroupEnv, Builtin: true},
 	{Name: FuncEnvFile, Kind: KindEnv, Group: GroupEnv, Builtin: true},
 
-	{Name: FuncReadFS, Kind: KindFileRead, Group: GroupFile, Subtree: true},
-	{Name: FuncReadFile, Kind: KindFileRead, Group: GroupFile},
-	{Name: FuncWriteFS, Kind: KindFileWrite, Group: GroupFile, Subtree: true},
-	{Name: FuncWriteFile, Kind: KindFileWrite, Group: GroupFile},
-	{Name: FuncExecFS, Kind: KindFileExec, Group: GroupFile, Subtree: true},
-	{Name: FuncExecFile, Kind: KindFileExec, Group: GroupFile},
+	{Name: FuncReadRegex, Kind: KindFileRead, Group: GroupFile, Builtin: true, Regex: true},
+	{Name: FuncWriteRegex, Kind: KindFileWrite, Group: GroupFile, Builtin: true, Regex: true},
+	{Name: FuncExecRegex, Kind: KindFileExec, Group: GroupFile, Builtin: true, Regex: true},
 
 	{Name: FuncNetConnect, Kind: KindNetConnect, Group: GroupNet},
 
@@ -263,6 +270,13 @@ func AllowOf[T any](d Decision) []T
 ```
 AllowOf returns all allow permissions on d matching type T.
 
+### Func DenyExpr
+```go
+func DenyExpr(name string, args ...string) string
+```
+DenyExpr formats a negated permission expression "!name('arg1', ...)" as per
+Expr.
+
 ### Func DenyOf
 ```go
 func DenyOf[T any](d Decision) []T
@@ -275,6 +289,14 @@ func EssentialGroups() []string
 ```
 EssentialGroups returns the groups of EssentialFuncs, in the order they
 first appear.
+
+### Func Expr
+```go
+func Expr(name string, args ...string) string
+```
+Expr formats a permission expression "name('arg1', 'arg2', ...)" with
+arguments quoted so paths containing spaces, commas, parentheses or quotes
+round-trip through Config.Compile.
 
 ### Func FileOps
 ```go
@@ -431,21 +453,12 @@ Name is optional and only required when another action references this
 action by name or for diagnostics.
 
 
-### Type ActionsConfig
-```go
-type ActionsConfig struct {
-	Deny  []ActionSpec `yaml:"deny,omitempty" json:"deny,omitempty"`
-	Allow []ActionSpec `yaml:"allow,omitempty" json:"allow,omitempty"`
-}
-```
-ActionsConfig groups deny and allow action specifications.
-
-
 ### Type Config
 ```go
 type Config struct {
 	Permissions map[string][]string `yaml:"permissions,omitempty" json:"permissions,omitempty"`
-	Actions     ActionsConfig       `yaml:"actions" json:"actions"`
+	Deny        []ActionSpec        `yaml:"deny,omitempty" json:"deny,omitempty"`
+	Allow       []ActionSpec        `yaml:"allow,omitempty" json:"allow,omitempty"`
 }
 ```
 Config defines named permission sets and allow/deny action rules.
@@ -484,6 +497,39 @@ forwarding opts to cmdyaml.NewParser.
 ### Methods
 
 ```go
+func (c *Config) AddAllow(actions ...ActionSpec)
+```
+AddAllow appends one or more allow ActionSpecs to c.Allow.
+
+
+```go
+func (c *Config) AddAllowPermission(exprs ...string)
+```
+AddAllowPermission appends exprs to the Permissions of every action in
+c.Allow.
+
+
+```go
+func (c *Config) AddDeny(actions ...ActionSpec)
+```
+AddDeny appends one or more deny ActionSpecs to c.Deny.
+
+
+```go
+func (c *Config) AddPermission(name string, exprs ...string)
+```
+AddPermission appends exprs to the named permission set name, creating it if
+it does not yet exist.
+
+
+```go
+func (c *Config) Clone() *Config
+```
+Clone returns a deep copy of c so a base Config can be extended per
+invocation without mutating the original.
+
+
+```go
 func (c *Config) Compile(ctx context.Context, regs ...*Registry) (*Policy, error)
 ```
 Compile validates and compiles c against regs in order. If no registries are
@@ -498,6 +544,20 @@ should say so the first time it compiles anything, rather than at whichever
 configuration first happens to use it. A program with no means of enforcing
 part of it registers UnsupportedFuncs for those groups, and they are then
 refused explicitly instead of being unimplemented silently.
+
+
+```go
+func (c *Config) MergePermissions(src map[string][]string)
+```
+MergePermissions copies any named permission sets from src into c, appending
+expressions when a name already exists in c.
+
+
+```go
+func (c *Config) UseForAllAllow(names ...string)
+```
+UseForAllAllow appends use(names...) to the Permissions of every action in
+c.Allow.
 
 
 ```go
@@ -730,10 +790,9 @@ type EssentialFunc struct {
 	// Builtin reports whether this package provides the function itself, via
 	// DefaultRegistry, rather than leaving it to a platform implementation.
 	Builtin bool
-	// Subtree reports whether each argument names a tree rather than an exact
-	// value. It distinguishes the _fs forms of the filesystem functions from
-	// the _file forms, and is meaningless for the other groups.
-	Subtree bool
+	// Regex reports whether each argument is a regular expression (parsed via
+	// ParseFileRegex).
+	Regex bool
 }
 ```
 EssentialFunc describes one function of the essential vocabulary:
@@ -757,6 +816,154 @@ func FileFuncs() []EssentialFunc
 FileFuncs returns the essential filesystem permission functions. See
 EssentialFuncs for the contract they are part of, and FileRequest for what
 the permissions they compile are asked.
+
+
+
+
+### Type FileGlob
+```go
+type FileGlob struct {
+	// contains filtered or unexported fields
+}
+```
+FileGlob represents a parsed glob pattern for read_glob or write_glob.
+A trailing /** matches an entire directory tree; otherwise the base element
+is a single-directory filepath.Match pattern (or an exact filename).
+
+### Functions
+
+```go
+func ParseFileGlob(pattern string) (FileGlob, error)
+```
+ParseFileGlob parses an absolute file glob pattern.
+
+Supported forms:
+  - /dir/** — the directory /dir and everything below it (Subtree() ==
+    true).
+  - /dir/*.log — files in /dir matching a single-directory filepath.Match
+    pattern.
+  - /dir/file — an exact file path.
+
+Relative paths, wildcards in directory components, and "**" anywhere other
+than a trailing "/**" are rejected with ErrInvalidFileGlob.
+
+
+
+### Methods
+
+```go
+func (g FileGlob) Dir() string
+```
+Dir returns the cleaned directory path of the glob.
+
+
+```go
+func (g FileGlob) Matches(path string) bool
+```
+Matches reports whether filepath.Clean(path) is matched by g.
+
+
+```go
+func (g FileGlob) Pattern() string
+```
+Pattern returns the single-directory filename pattern, or "" for a subtree.
+
+
+```go
+func (g FileGlob) Regex() string
+```
+Regex returns an anchored POSIX-ERE-compatible regular expression equivalent
+to g (matching cleaned paths).
+
+
+```go
+func (g FileGlob) String() string
+```
+String returns the original pattern string.
+
+
+```go
+func (g FileGlob) Subtree() bool
+```
+Subtree reports whether g matches an entire directory tree (/**).
+
+
+
+
+### Type FileRegex
+```go
+type FileRegex struct {
+	// contains filtered or unexported fields
+}
+```
+FileRegex represents a compiled regular expression for read_regex or
+write_regex.
+
+### Functions
+
+```go
+func ParseFileRegex(pattern string) (FileRegex, error)
+```
+ParseFileRegex compiles pattern as a FileRegex.
+
+
+
+### Methods
+
+```go
+func (r FileRegex) Matches(path string) bool
+```
+Matches reports whether filepath.Clean(path) matches r.
+
+
+```go
+func (r FileRegex) Regexp() *regexp.Regexp
+```
+Regexp returns the compiled *regexp.Regexp.
+
+
+```go
+func (r FileRegex) String() string
+```
+String returns the original regular expression string.
+
+
+
+
+### Type FileRegexPermission
+```go
+type FileRegexPermission struct {
+	// contains filtered or unexported fields
+}
+```
+FileRegexPermission matches FileRequest paths (for KindFileRead or
+KindFileWrite) against compiled regular expressions.
+
+### Methods
+
+```go
+func (p *FileRegexPermission) Kind() string
+```
+Kind returns the file operation kind (KindFileRead or KindFileWrite).
+
+
+```go
+func (p *FileRegexPermission) Match(_ context.Context, req Request) (bool, string, error)
+```
+Match reports whether filepath.Clean(req.Path) matches any configured regex
+when req is a FileRequest with matching Op.
+
+
+```go
+func (r FileRegexPermission) Patterns() []string
+```
+Patterns returns a copy of the configured regular expression strings.
+
+
+```go
+func (r FileRegexPermission) Regexps() []*regexp.Regexp
+```
+Regexps returns a copy of the compiled regular expressions.
 
 
 
@@ -974,7 +1181,7 @@ Env, and granted/denied Permission instances.
 ```go
 type Registry = registry.T[Permission]
 ```
-Registry maps permission function names (such as "read_fs" or "env_rm") to
+Registry maps permission function names (such as "read_glob" or "env_rm") to
 factories that compile them from parsed string arguments.
 
 ### Functions
@@ -1165,20 +1372,19 @@ permissions:                        # optional: named, reusable sets of permissi
     - env_allow('^PATH$', '^GOPATH$')
     - env_rm('^AWS_.*$')
 
-actions:
-  deny:                             # evaluated first; a match always denies
-    - name: no-push
-      match: '^git\s+push\b'
-  allow:
-    - name: inspect
-      match: '^mytool\s+inspect(\s+.*)?$'
-      permissions:
-        - use('go-env')
-        - action('^git\s+status$')
-        - env_set('MODE=sandboxed')
-        - read_fs('/usr/share/doc')
-        - net_connect('127.0.0.1:8080')
-        - signal(process-group)
+deny:                               # evaluated first; a match always denies
+  - name: no-push
+    match: '^git\s+push\b'
+allow:
+  - name: inspect
+    match: '^mytool\s+inspect(\s+.*)?$'
+    permissions:
+      - use('go-env')
+      - action('^git\s+status$')
+      - env_set('MODE=sandboxed')
+      - read_glob('/usr/share/doc/**')
+      - net_connect('127.0.0.1:8080')
+      - signal(process-group)
 ```
 
 ### Structure
@@ -1186,8 +1392,8 @@ actions:
 | Field | Type | Description |
 |-------|------|-------------|
 | `permissions` | map of name to list of expressions | Named permission sets, referenced with `use(...)`. Optional. |
-| `actions.deny` | list of actions | Commands that are always denied. They have no `permissions`. |
-| `actions.allow` | list of actions | Commands that are allowed, and what each may do. |
+| `deny` | list of actions | Commands that are always denied. They have no `permissions`. |
+| `allow` | list of actions | Commands that are allowed, and what each may do. |
 
 Each action has:
 
@@ -1247,9 +1453,12 @@ Regular expression arguments are unanchored searches and must not be empty.
 | `env_rm` | env | regular expressions | Environment variable names that are always removed. It is a deny by default, so `!env_rm` allows rather than removes. |
 | `env_set` | env | `KEY=VALUE` | Variables set, or overridden, in the resulting environment. |
 | `env_file` | env | file names | Variables loaded from `.env` files, read once when the configuration is compiled. |
-| `read_fs`, `read_file` | file-read | absolute paths | Reading a directory tree (`_fs`) or exactly one path (`_file`). |
-| `write_fs`, `write_file` | file-write | absolute paths | Creating, modifying or removing a tree or one path. |
-| `exec_fs`, `exec_file` | file-exec | absolute paths | Executing anything within a tree or one path. |
+| `read_glob` | file-read | absolute globs | Reading a single file (`/etc/hosts`), a directory tree (`/dir/**`), or a single-directory `filepath.Match` subset (`/var/log/*.log`). |
+| `read_regex` | file-read | regular expressions | Reading paths whose cleaned form matches a regular expression. |
+| `write_glob` | file-write | absolute globs | Creating, modifying or removing a single file, a directory tree (`/dir/**`), or a single-directory `filepath.Match` subset. |
+| `write_regex` | file-write | regular expressions | Creating, modifying or removing paths whose cleaned form matches a regular expression. |
+| `exec_glob` | file-exec | absolute globs | Executing a single file, anything in a directory tree (`/dir/**`), or a single-directory `filepath.Match` subset. |
+| `exec_regex` | file-exec | regular expressions | Executing paths whose cleaned form matches a regular expression. |
 | `signal` | signal | one target | Signalling processes, relative to the confined process: `none`, `any`, `self`, `process-group` or `others`, see below. |
 | `net_connect` | net-connect | `[network://]host:port` | Outbound connections. `network` is `tcp` or `udp` and defaults to both, `host` may be `*` and `port` may be `*`; IPv6 addresses are bracketed, as in `[::1]:443`. |
 

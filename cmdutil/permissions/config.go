@@ -23,13 +23,8 @@ import (
 // Config defines named permission sets and allow/deny action rules.
 type Config struct {
 	Permissions map[string][]string `yaml:"permissions,omitempty" json:"permissions,omitempty"`
-	Actions     ActionsConfig       `yaml:"actions" json:"actions"`
-}
-
-// ActionsConfig groups deny and allow action specifications.
-type ActionsConfig struct {
-	Deny  []ActionSpec `yaml:"deny,omitempty" json:"deny,omitempty"`
-	Allow []ActionSpec `yaml:"allow,omitempty" json:"allow,omitempty"`
+	Deny        []ActionSpec        `yaml:"deny,omitempty" json:"deny,omitempty"`
+	Allow       []ActionSpec        `yaml:"allow,omitempty" json:"allow,omitempty"`
 }
 
 // ActionSpec defines a single action matcher and its associated permissions.
