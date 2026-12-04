@@ -33,19 +33,20 @@ For manipulation, the path is converted to a cloudpath.T.
 ## Constants
 ### AWSS3, GoogleCloudStorage, UnixFileSystem, WindowsFileSystem, HTTP, HTTPS
 ```go
-// AWSS3 is the scheme for Amazon Web Service's S3 object store.
-AWSS3 = "s3"
-// GoogleCloudStorage is the scheme for Google's Cloud Storage object store.
-GoogleCloudStorage = "gs"
-// UnixFileSystem is the scheme for unix like systems such as linux, macos etc.
-UnixFileSystem = "unix"
-// WindowsFileSystem is the scheme for msdos and windows filesystems.
-WindowsFileSystem = "windows"
-// HTTP is the scheme for http.
-HTTP = "http"
-// HTTPS is the scheme for https.
-HTTPS = "https"
-
+const (
+	// AWSS3 is the scheme for Amazon Web Service's S3 object store.
+	AWSS3 = "s3"
+	// GoogleCloudStorage is the scheme for Google's Cloud Storage object store.
+	GoogleCloudStorage = "gs"
+	// UnixFileSystem is the scheme for unix like systems such as linux, macos etc.
+	UnixFileSystem = "unix"
+	// WindowsFileSystem is the scheme for msdos and windows filesystems.
+	WindowsFileSystem = "windows"
+	// HTTP is the scheme for http.
+	HTTP = "http"
+	// HTTPS is the scheme for https.
+	HTTPS = "https"
+)
 ```
 
 

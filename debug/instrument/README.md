@@ -207,12 +207,13 @@ MessagePrimitive represents the supported message operations.
 ### Constants
 ### MessageWait, MessageAcceptWait, MessageAccepted, MessageSent, MessageReceived
 ```go
-MessageWait MessagePrimitive = iota + 1
-MessageAcceptWait
-MessageAccepted
-MessageSent
-MessageReceived
-
+const (
+	MessageWait MessagePrimitive = iota + 1
+	MessageAcceptWait
+	MessageAccepted
+	MessageSent
+	MessageReceived
+)
 ```
 The above are the defined communication primitives. They are defined in
 order of preference when sorting by MergeMessageTraces.

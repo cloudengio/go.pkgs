@@ -3,7 +3,7 @@ module cloudeng.io/file
 go 1.27.0
 
 require (
-	cloudeng.io/algo v0.0.0-20261127202114-df1e3efcdc1b
+	cloudeng.io/algo v0.0.0-20261202200107-dcb220c723da
 	cloudeng.io/cmdutil v0.0.0-20260527194618-4cb6d4558850
 	cloudeng.io/errors v0.0.14-0.20260312171538-61fcde6ce278
 	cloudeng.io/logging v0.0.0-20261123235553-076c9b54dc11
@@ -13,7 +13,7 @@ require (
 	cloudeng.io/sys v0.0.0-20261123235553-076c9b54dc11
 	cloudeng.io/text v0.0.16-0.20260624171915-da98fe9dec2b
 	cloudeng.io/windows v0.0.0-20251203211350-c30caae1cc5e
-	golang.org/x/net v0.62.0
+	golang.org/x/net v0.63.0
 	golang.org/x/sys v0.50.0
 	gopkg.in/yaml.v3 v3.0.1
 )

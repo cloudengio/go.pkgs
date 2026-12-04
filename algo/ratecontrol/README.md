@@ -11,12 +11,13 @@ to process requests.
 ## Constants
 ### DefaultTickInterval, DefaultRequestsPerTick, DefaultBytesPerTick, DefaultBackoffInterval, DefaultBackoffSteps
 ```go
-DefaultTickInterval = time.Second
-DefaultRequestsPerTick = 1
-DefaultBytesPerTick = 1024 * 1024
-DefaultBackoffInterval = time.Second
-DefaultBackoffSteps = 10
-
+const (
+	DefaultTickInterval    = time.Second
+	DefaultRequestsPerTick = 1
+	DefaultBytesPerTick    = 1024 * 1024
+	DefaultBackoffInterval = time.Second
+	DefaultBackoffSteps    = 10
+)
 ```
 
 

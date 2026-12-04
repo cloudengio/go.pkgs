@@ -8,22 +8,25 @@ import cloudeng.io/file/diskusage
 ## Constants
 ### Byte, KB, MB, GB, TB, PB, EB, KiB, MiB, GiB, TiB, PiB, EiB
 ```go
-Byte SizeUnit = 1
-// base 10
-KB = Byte * 1000
-MB = KB * 1000
-GB = MB * 1000
-TB = GB * 1000
-PB = TB * 1000
-EB = PB * 1000
-// base 2 quantities
-KiB = Byte << 10
-MiB = KiB << 10
-GiB = MiB << 10
-TiB = GiB << 10
-PiB = TiB << 10
-EiB = PiB << 10
+const (
+	Byte SizeUnit = 1
 
+	// base 10
+	KB = Byte * 1000
+	MB = KB * 1000
+	GB = MB * 1000
+	TB = GB * 1000
+	PB = TB * 1000
+	EB = PB * 1000
+
+	// base 2 quantities
+	KiB = Byte << 10
+	MiB = KiB << 10
+	GiB = MiB << 10
+	TiB = GiB << 10
+	PiB = TiB << 10
+	EiB = PiB << 10
+)
 ```
 
 

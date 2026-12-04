@@ -8,12 +8,12 @@ require (
 	cloudeng.io/logging v0.0.0-20261123235553-076c9b54dc11
 	cloudeng.io/sync v0.0.12-0.20260804222138-e9281ed260ba
 	cloudeng.io/text v0.0.16-0.20260624171915-da98fe9dec2b
-	cloudeng.io/types v0.0.0-20261123235553-076c9b54dc11
+	cloudeng.io/types v0.0.0-20261202200107-dcb220c723da
 	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (
-	cloudeng.io/algo v0.0.0-20261127202114-df1e3efcdc1b // indirect
+	cloudeng.io/algo v0.0.0-20261202200107-dcb220c723da // indirect
 	cloudeng.io/sys v0.0.0-20261123235553-076c9b54dc11 // indirect
 	github.com/kr/text v0.2.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
