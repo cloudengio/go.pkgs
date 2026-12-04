@@ -731,11 +731,11 @@ func TestDecisionEachMethodOnce(t *testing.T) {
 			return a, b
 		},
 	}
-	// Reason and Action are empty for an allowed action that has no name or
-	// reason, so only the methods that return something for this decision are
-	// asserted to do so the first time.
+	// Reason is empty for an allowed decision, so only the methods that return
+	// something for this decision are asserted to do so the first time; Reason is
+	// checked separately on a denied decision below.
 	mustReturn := map[string]bool{
-		"Allowed": true, "Argv": true, "Env": true, "Allow": true, "Deny": true, "Permits": true,
+		"Allowed": true, "Action": true, "Argv": true, "Env": true, "Allow": true, "Deny": true, "Permits": true,
 	}
 	for name, call := range methods {
 		dec, err := pol.CheckAction(ctx, argv, []string{"GOPATH=/go"})
@@ -773,6 +773,21 @@ func TestDecisionEachMethodOnce(t *testing.T) {
 	}
 	if !((*permissions.Decision)(nil)).Expired() {
 		t.Fatal("nil Decision must report Expired() == true")
+	}
+}
+
+func TestDecisionReasonOnce(t *testing.T) {
+	ctx := t.Context()
+	pol := mustCompileTestPolicy(t)
+	denied, err := pol.CheckAction(ctx, []string{"rm", "-rf", "/"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if denied.Reason() == "" || denied.Reason() != "" {
+		t.Error("Reason() must return a non-empty reason once and empty on the second call")
+	}
+	if denied.Expired() {
+		t.Error("using Reason on a denied decision must not expire it")
 	}
 }
 

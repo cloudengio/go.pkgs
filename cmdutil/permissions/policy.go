@@ -119,14 +119,18 @@ const (
 )
 
 // Decision describes the outcome of Policy.CheckAction. It is opaque and
-// non-copyable, and each of its methods, other than Expired, may be called
-// once and only once: a later call returns the zero value, or for Permits a
-// denial. This stops a decision from being consulted again, or passed on to
-// code that was not meant to act on it, once it has been acted upon. Use
-// Expired to find out whether it can still be acted upon.
+// non-copyable, and the methods that are essential to running an action
+// (Argv, Env, Allow, Deny, Permits) can only be called once each, the
+// other methods (Allowed, Action, Reason) are considered
+// informational and can be called multiple times as can Expired.
+// Second and subsequent calls to an 'expired' method return nil.
+// This behaviour prevents a Decision from being used more than once
+// and hence enables a kill switch that can disable all future
+// actions without concern for cached previous decisions.
 //
 // A Decision is also disabled by KillSwitch, which is process-wide and cannot
-// be undone.
+// be undone. Once the KillSwitch is activated all future decisions are
+// created as immediately expired.
 type Decision struct {
 	_noCopy noCopy //nolint:unused // enforces non-copyability via go vet copylocks
 
@@ -155,9 +159,8 @@ func (d *Decision) Allowed() bool {
 
 // Expired reports whether any of Argv, Env, Allow, Deny or Permits has been
 // called, or KillSwitch has been activated, either of which leaves the
-// Decision unusable. Allowed, Action and Reason are informational and do not
-// expire it.
-// Expired does not itself use the Decision.
+// Decision unusable. Allowed, Action and Reason are informational and can
+// be always be called.
 func (d *Decision) Expired() bool {
 	if d == nil || !grantsEnabled.Load() {
 		return true
