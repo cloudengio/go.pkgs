@@ -154,10 +154,11 @@ the following order:
    filtered environment.
 3. Otherwise the command is denied.
 
-Each method of a `Decision` can be called once only, in any order; a later call
-returns the zero value, or for `Permits` a denial, and `Expired` reports when
-the decision is denied or `Argv`, `Env`, `Allow`, `Deny` or `Permits` has been
-used (`Allowed`, `Action` and `Reason` are informational). `KillSwitch` disables
+The `Argv`, `Env`, `Allow`, `Deny` and `Permits` methods of a `Decision` can each
+be called once only, in any order; a later call returns the zero value, or for
+`Permits` a denial. `Allowed`, `Action`, `Reason` and `Expired` are
+informational and can be called repeatedly. `Expired` reports when the decision
+is denied or any of the once-only methods has been used. `KillSwitch` disables
 every `Decision` in the process, permanently.
 `Decision.Permits` answers one further request, such as an `ActionRequest`,
 `FileRequest` or `NetRequest`: any matching deny permission denies it, otherwise

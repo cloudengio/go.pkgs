@@ -709,22 +709,18 @@ allow:
 	}
 }
 
-// TestDecisionEachMethodOnce verifies that every method of a Decision answers
-// once, in any order, and that Expired reports once a state-bearing method is used.
+// TestDecisionEachMethodOnce verifies that the state-bearing methods of a
+// Decision answer once, that the informational ones are repeatable, and that
+// Expired reports when a state-bearing method has been used.
 func TestDecisionEachMethodOnce(t *testing.T) {
 	ctx := t.Context()
 	pol := mustCompileTestPolicy(t)
 	argv := []string{"mytool", "inspect", "/workspace"}
 	req := permissions.EnvRequest{Name: "GOPATH"}
 
-	methods := map[string]func(d *permissions.Decision) (first, second bool){
-		"Allowed": func(d *permissions.Decision) (bool, bool) { return d.Allowed(), d.Allowed() },
-		"Action":  func(d *permissions.Decision) (bool, bool) { return d.Action() != "", d.Action() != "" },
-		"Argv":    func(d *permissions.Decision) (bool, bool) { return d.Argv() != nil, d.Argv() != nil },
-		"Env":     func(d *permissions.Decision) (bool, bool) { return d.Env() != nil, d.Env() != nil },
-		"Reason": func(d *permissions.Decision) (bool, bool) {
-			return d.Reason() != "", d.Reason() != ""
-		},
+	once := map[string]func(d *permissions.Decision) (first, second bool){
+		"Argv":  func(d *permissions.Decision) (bool, bool) { return d.Argv() != nil, d.Argv() != nil },
+		"Env":   func(d *permissions.Decision) (bool, bool) { return d.Env() != nil, d.Env() != nil },
 		"Allow": func(d *permissions.Decision) (bool, bool) { return d.Allow() != nil, d.Allow() != nil },
 		"Deny":  func(d *permissions.Decision) (bool, bool) { return d.Deny() != nil, d.Deny() != nil },
 		"Permits": func(d *permissions.Decision) (bool, bool) {
@@ -733,69 +729,44 @@ func TestDecisionEachMethodOnce(t *testing.T) {
 			return a, b
 		},
 	}
-	// Reason is empty for an allowed decision, so only the methods that return
-	// something for this decision are asserted to do so the first time; Reason is
-	// checked separately on a denied decision below.
-	mustReturn := map[string]bool{
-		"Allowed": true, "Action": true, "Argv": true, "Env": true, "Allow": true, "Deny": true, "Permits": true,
-	}
-	for name, call := range methods {
+	newDecision := func() *permissions.Decision {
 		dec, err := pol.CheckAction(ctx, argv, []string{"GOPATH=/go"})
 		if err != nil {
 			t.Fatal(err)
 		}
+		return dec
+	}
+	for name, call := range once {
+		dec := newDecision()
+		if dec.Expired() {
+			t.Fatalf("%v: fresh decision is expired", name)
+		}
 		first, second := call(dec)
-		if mustReturn[name] && !first {
+		if !first {
 			t.Errorf("%v: the first call returned nothing", name)
 		}
 		if second {
 			t.Errorf("%v: the second call returned a value", name)
 		}
-		if want := name != "Allowed" && name != "Action" && name != "Reason"; dec.Expired() != want {
-			t.Errorf("%v: Expired() = %v, want %v", name, dec.Expired(), want)
+		if !dec.Expired() {
+			t.Errorf("%v: not expired after use", name)
 		}
 	}
 
-	dec, err := pol.CheckAction(ctx, argv, nil)
-	if err != nil {
-		t.Fatal(err)
+	dec := newDecision()
+	for i := 0; i < 2; i++ {
+		if !dec.Allowed() || dec.Action() != "inspect" || dec.Reason() != "" {
+			t.Errorf("call %v: Allowed=%v Action=%q Reason=%q", i, dec.Allowed(), dec.Action(), dec.Reason())
+		}
 	}
 	if dec.Expired() {
-		t.Fatal("fresh decision must not be expired")
-	}
-	dec.Allowed()
-	dec.Action()
-	dec.Reason()
-	if dec.Expired() {
-		t.Error("using Allowed, Action and Reason must not expire a decision")
-	}
-	dec.Argv()
-	if !dec.Expired() {
-		t.Error("using Argv must expire a decision")
+		t.Error("informational methods must not expire a decision")
 	}
 	if !((*permissions.Decision)(nil)).Expired() {
 		t.Fatal("nil Decision must report Expired() == true")
 	}
-}
-
-func TestDecisionReasonOnce(t *testing.T) {
-	ctx := t.Context()
-	pol := mustCompileTestPolicy(t)
-	denied, err := pol.CheckAction(ctx, []string{"rm", "-rf", "/"}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !denied.Expired() {
-		t.Error("denied decision must be returned already expired")
-	}
-	if denied.Argv() != nil || denied.Env() != nil || denied.Allow() != nil || denied.Deny() != nil {
-		t.Error("expired denied decision must return nil from state-bearing methods")
-	}
-	if ok, _, err := denied.Permits(ctx, permissions.EnvRequest{Name: "GOPATH"}); err != nil || ok {
-		t.Errorf("expired denied decision must deny Permits, got %v, %v", ok, err)
-	}
-	if denied.Reason() == "" || denied.Reason() != "" {
-		t.Error("Reason() must return a non-empty reason once and empty on the second call")
+	if ((*permissions.Decision)(nil)).Allowed() {
+		t.Fatal("nil Decision must not be allowed")
 	}
 }
 

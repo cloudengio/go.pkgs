@@ -102,39 +102,31 @@ func (ps *permissionSet) filterEnv(ctx context.Context, environ []string) ([]str
 	return out, nil
 }
 
-// The methods of a Decision, each of which may be called once.
+// Bits recording which of the state-bearing methods of a Decision have been
+// called; each may be called once.
 const (
-	useAllowed uint32 = 1 << iota
-	useAction
-	useArgv
+	useArgv uint32 = 1 << iota
 	useEnv
-	useReason
 	useAllow
 	useDeny
 	usePermits
-	// useState are the methods that return what is needed to act on a decision,
-	// using any of them makes the decision unusable. Allowed, Action and Reason
-	// are informational.
-	useState = useArgv | useEnv | useAllow | useDeny | usePermits
 )
 
 // Decision describes the outcome of Policy.CheckAction. It is opaque and
-// non-copyable, and the methods that are essential to running an action
-// (Argv, Env, Allow, Deny, Permits) can only be called once each, the
-// other methods (Allowed, Action, Reason) are considered
-// informational and can be called multiple times as can Expired.
-// Second and subsequent calls to an 'expired' method return nil.
-// This behaviour prevents a Decision from being used more than once
-// and hence enables a kill switch that can disable all future
-// actions without concern for cached previous decisions.
+// non-copyable. The methods essential to running an action (Argv, Env, Allow,
+// Deny and Permits) may each be called once only; later calls return the zero
+// value, or for Permits a denial. The other methods (Allowed, Action, Reason
+// and Expired) are informational and may be called any number of times.
+// This prevents a Decision from being used more than once, and so allows
+// KillSwitch to disable all future actions without concern for cached
+// decisions.
 //
 // A Decision is also disabled by KillSwitch, which is process-wide and cannot
-// be undone. Once the KillSwitch is activated all future decisions are
-// created as immediately expired.
+// be undone. Decisions created once it is active are already expired.
 type Decision struct {
 	_noCopy noCopy //nolint:unused // enforces non-copyability via go vet copylocks
 
-	used    atomic.Uint32 // bitmap of the methods already called.
+	used    atomic.Uint32 // bitmap of the state-bearing methods already called.
 	allowed bool
 	action  string
 	argv    []string
@@ -152,25 +144,27 @@ func (d *Decision) take(m uint32) bool {
 	return d.used.Or(m)&m == 0
 }
 
-// Allowed reports whether the requested action is permitted.
+// Allowed reports whether the requested action is permitted. It is false once
+// KillSwitch has been activated.
 func (d *Decision) Allowed() bool {
-	return d.take(useAllowed) && d.allowed
+	return d != nil && grantsEnabled.Load() && d.allowed
 }
 
-// Expired reports whether the Decision is already expired — because it was
-// denied, any of Argv, Env, Allow, Deny or Permits has been called, or
-// KillSwitch has been activated — leaving its state-bearing methods unusable.
-// Allowed, Action and Reason are informational and can each still be called once.
+// Expired reports whether the state-bearing methods are no longer usable:
+// the Decision was denied, KillSwitch has been activated, or any of Argv, Env,
+// Allow, Deny or Permits has been called. Each of those methods remains
+// independently single-use. Expired does not use the Decision.
 func (d *Decision) Expired() bool {
 	if d == nil || !grantsEnabled.Load() {
 		return true
 	}
-	return d.used.Load()&useState != 0
+	return d.used.Load() != 0
 }
 
-// Action returns the matched action name, if any.
+// Action returns the name of the matched action, or its match expression if it
+// has no name. It is empty once KillSwitch has been activated.
 func (d *Decision) Action() string {
-	if !d.take(useAction) {
+	if d == nil || !grantsEnabled.Load() {
 		return ""
 	}
 	return d.action
@@ -194,11 +188,11 @@ func (d *Decision) Env() []string {
 
 // Reason returns the explanation or matched rule for the decision.
 func (d *Decision) Reason() string {
+	if d == nil {
+		return ""
+	}
 	if !grantsEnabled.Load() {
 		return reasonKillSwitch
-	}
-	if !d.take(useReason) {
-		return ""
 	}
 	return d.reason
 }
@@ -330,7 +324,7 @@ type Policy struct {
 
 // Compile validates and compiles c against regs in order. If no registries are
 // supplied, DefaultRegistry() and UnsupportedFuncs() are used, which is to say
-// a program that enforces only the environment and action functions.
+// a program that enforces only the environment functions.
 //
 // The registries must between them provide every function in EssentialFuncs,
 // or an error wrapping ErrMissingEssentialFuncs is returned before anything is
@@ -577,7 +571,7 @@ func newDeniedDecision(action, reason string) *Decision {
 		action:  action,
 		reason:  reason,
 	}
-	dec.used.Store(useState)
+	dec.used.Store(useArgv | useEnv | useAllow | useDeny | usePermits)
 	return dec
 }
 

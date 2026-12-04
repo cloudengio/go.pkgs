@@ -35,8 +35,9 @@ type PermissionFactory = registry.New[Permission]
 var defaultRegistry = &Registry{}
 
 // DefaultRegistry returns a clone of the built-in registry pre-populated with
-// the standard permission functions (action, env_allow, env_rm, env_set,
-// env_file).
+// the permission functions implemented by this package (env_allow, env_rm,
+// env_set, env_file). The action, file, net and signal functions must be
+// provided by the program.
 func DefaultRegistry() *Registry {
 	return defaultRegistry.Clone()
 }
@@ -59,7 +60,7 @@ func registerBuiltin[T Permission](r *Registry, key string, factory registry.New
 
 // RegistryOf adapts a typed *registry.T[T] (where T implements Permission)
 // into a *Registry so it can be passed to Config.Compile alongside other
-// registries.
+// registries. It panics if r contains a reserved function (see Register).
 func RegistryOf[T Permission](r *registry.T[T]) *Registry {
 	out := &Registry{}
 	for _, k := range r.Keys() {
@@ -93,15 +94,18 @@ func DenyOf[T any](d *Decision) []T {
 	return Of[T](d.Deny())
 }
 
+// lookupFactory returns the factory for key from the first registry that
+// provides it. Reserved functions always resolve to the built-in, whether or
+// not a registry provides them.
 func lookupFactory(key string, regs []*Registry) PermissionFactory {
+	if isReserved(key) {
+		return defaultRegistry.Get(key)
+	}
 	for _, r := range regs {
 		if r == nil {
 			continue
 		}
 		if f := r.Get(key); f != nil {
-			if isReserved(key) {
-				return defaultRegistry.Get(key)
-			}
 			return f
 		}
 	}

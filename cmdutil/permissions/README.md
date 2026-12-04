@@ -524,7 +524,7 @@ func (c *Config) Compile(ctx context.Context, regs ...*Registry) (*Policy, error
 ```
 Compile validates and compiles c against regs in order. If no registries are
 supplied, DefaultRegistry() and UnsupportedFuncs() are used, which is to say
-a program that enforces only the environment and action functions.
+a program that enforces only the environment functions.
 
 The registries must between them provide every function in EssentialFuncs,
 or an error wrapping ErrMissingEssentialFuncs is returned before anything
@@ -571,24 +571,23 @@ type Decision struct {
 }
 ```
 Decision describes the outcome of Policy.CheckAction. It is opaque and
-non-copyable, and the methods that are essential to running an action (Argv,
-Env, Allow, Deny, Permits) can only be called once each, the other methods
-(Allowed, Action, Reason) are considered informational and can be called
-multiple times as can Expired. Second and subsequent calls to an 'expired'
-method return nil. This behaviour prevents a Decision from being used
-more than once and hence enables a kill switch that can disable all future
-actions without concern for cached previous decisions.
+non-copyable. The methods essential to running an action (Argv, Env, Allow,
+Deny and Permits) may each be called once only; later calls return the zero
+value, or for Permits a denial. The other methods (Allowed, Action, Reason
+and Expired) are informational and may be called any number of times. This
+prevents a Decision from being used more than once, and so allows KillSwitch
+to disable all future actions without concern for cached decisions.
 
 A Decision is also disabled by KillSwitch, which is process-wide and cannot
-be undone. Once the KillSwitch is activated all future decisions are created
-as immediately expired.
+be undone. Decisions created once it is active are already expired.
 
 ### Methods
 
 ```go
 func (d *Decision) Action() string
 ```
-Action returns the matched action name, if any.
+Action returns the name of the matched action, or its match expression if it
+has no name. It is empty once KillSwitch has been activated.
 
 
 ```go
@@ -601,7 +600,8 @@ action. AllowOf consumes it.
 ```go
 func (d *Decision) Allowed() bool
 ```
-Allowed reports whether the requested action is permitted.
+Allowed reports whether the requested action is permitted. It is false once
+KillSwitch has been activated.
 
 
 ```go
@@ -626,11 +626,10 @@ Env returns a copy of the resolved environment for the command.
 ```go
 func (d *Decision) Expired() bool
 ```
-Expired reports whether the Decision is already expired — because it
-was denied, any of Argv, Env, Allow, Deny or Permits has been called, or
-KillSwitch has been activated — leaving its state-bearing methods unusable.
-Allowed, Action and Reason are informational and can each still be called
-once.
+Expired reports whether the state-bearing methods are no longer usable:
+the Decision was denied, KillSwitch has been activated, or any of Argv,
+Env, Allow, Deny or Permits has been called. Each of those methods remains
+independently single-use. Expired does not use the Decision.
 
 
 ```go
@@ -1194,9 +1193,10 @@ factories that compile them from parsed string arguments.
 ```go
 func DefaultRegistry() *Registry
 ```
-DefaultRegistry returns a clone of the built-in registry pre-populated
-with the standard permission functions (action, env_allow, env_rm, env_set,
-env_file).
+DefaultRegistry returns a clone of the built-in registry pre-populated with
+the permission functions implemented by this package (env_allow, env_rm,
+env_set, env_file). The action, file, net and signal functions must be
+provided by the program.
 
 
 ```go
@@ -1204,7 +1204,7 @@ func RegistryOf[T Permission](r *registry.T[T]) *Registry
 ```
 RegistryOf adapts a typed *registry.T[T] (where T implements Permission)
 into a *Registry so it can be passed to Config.Compile alongside other
-registries.
+registries. It panics if r contains a reserved function (see Register).
 
 
 ```go
@@ -1495,10 +1495,11 @@ the following order:
    filtered environment.
 3. Otherwise the command is denied.
 
-Each method of a `Decision` can be called once only, in any order; a later call
-returns the zero value, or for `Permits` a denial, and `Expired` reports when
-the decision is denied or `Argv`, `Env`, `Allow`, `Deny` or `Permits` has been
-used (`Allowed`, `Action` and `Reason` are informational). `KillSwitch` disables
+The `Argv`, `Env`, `Allow`, `Deny` and `Permits` methods of a `Decision` can each
+be called once only, in any order; a later call returns the zero value, or for
+`Permits` a denial. `Allowed`, `Action`, `Reason` and `Expired` are
+informational and can be called repeatedly. `Expired` reports when the decision
+is denied or any of the once-only methods has been used. `KillSwitch` disables
 every `Decision` in the process, permanently.
 `Decision.Permits` answers one further request, such as an `ActionRequest`,
 `FileRequest` or `NetRequest`: any matching deny permission denies it, otherwise

@@ -278,15 +278,12 @@ func TestVerifyEssentialFuncs(t *testing.T) {
 	if err == nil {
 		t.Fatal("an implementation without the default registry, want an error")
 	}
+	// Only the builtin functions that are not reserved are missing: reserved
+	// ones always resolve to the built-in, and the rest are provided here.
 	for _, f := range permissions.EssentialFuncs {
-		named := strings.Contains(err.Error(), f.Name)
-		if f.Builtin && !named {
-			t.Errorf("got %v, want it to name the missing %v", err, f.Name)
-		}
-		// env_allow contains the name of no other function, and the file and
-		// net functions are all provided here, so nothing else should appear.
-		if !f.Builtin && named {
-			t.Errorf("got %v, want it not to name the registered %v", err, f.Name)
+		want := f.Builtin && !f.Reserved
+		if named := strings.Contains(err.Error(), f.Name); named != want {
+			t.Errorf("got %v, %v named = %v, want %v", err, f.Name, named, want)
 		}
 	}
 
