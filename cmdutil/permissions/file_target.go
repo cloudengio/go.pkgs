@@ -7,7 +7,7 @@ package permissions
 import (
 	"errors"
 	"fmt"
-	"path/filepath"
+	"path"
 	"regexp"
 	"strings"
 )
@@ -21,7 +21,7 @@ var (
 
 // FileGlob represents a parsed glob pattern for read_glob or write_glob.
 // A trailing /** matches an entire directory tree; otherwise the base element
-// is a single-directory filepath.Match pattern (or an exact filename).
+// is a single-directory path.Match pattern (or an exact filename).
 type FileGlob struct {
 	raw     string
 	dir     string
@@ -29,20 +29,24 @@ type FileGlob struct {
 	subtree bool
 }
 
-// ParseFileGlob parses an absolute file glob pattern.
+// ParseFileGlob parses an absolute file glob pattern. Paths are slash
+// separated, and a caller on a platform that does otherwise converts them, for
+// example with filepath.ToSlash.
 //
 // Supported forms:
 //   - /dir/** — the directory /dir and everything below it (Subtree() == true).
-//   - /dir/*.log — files in /dir matching a single-directory filepath.Match pattern.
+//   - /dir/*.log — files in /dir matching a single-directory path.Match pattern.
 //   - /dir/file — an exact file path.
 //
-// Relative paths, wildcards in directory components, and "**" anywhere other
-// than a trailing "/**" are rejected with ErrInvalidFileGlob.
+// Relative paths, paths that are not clean (such as those with a trailing
+// slash, a "." or ".." element, or repeated slashes), wildcards in directory
+// components, and "**" anywhere other than a trailing "/**" are rejected with
+// ErrInvalidFileGlob.
 func ParseFileGlob(pattern string) (FileGlob, error) {
 	if pattern == "" {
 		return FileGlob{}, fmt.Errorf("%w: empty pattern", ErrInvalidFileGlob)
 	}
-	if !filepath.IsAbs(pattern) {
+	if !path.IsAbs(pattern) {
 		return FileGlob{}, fmt.Errorf("%w %q: path must be absolute", ErrInvalidFileGlob, pattern)
 	}
 	if pattern == "/**" || strings.HasSuffix(pattern, "/**") {
@@ -50,7 +54,9 @@ func ParseFileGlob(pattern string) (FileGlob, error) {
 		if dir == "" {
 			dir = "/"
 		}
-		dir = filepath.Clean(dir)
+		if path.Clean(dir) != dir {
+			return FileGlob{}, fmt.Errorf("%w %q: path must be clean", ErrInvalidFileGlob, pattern)
+		}
 		if strings.ContainsAny(dir, "*?[") {
 			return FileGlob{}, fmt.Errorf("%w %q: wildcards are not allowed in directory components", ErrInvalidFileGlob, pattern)
 		}
@@ -59,12 +65,18 @@ func ParseFileGlob(pattern string) (FileGlob, error) {
 	if strings.Contains(pattern, "**") {
 		return FileGlob{}, fmt.Errorf("%w %q: ** is only supported as a trailing /**", ErrInvalidFileGlob, pattern)
 	}
-	dir := filepath.Clean(filepath.Dir(pattern))
+	if pattern == "/" {
+		return FileGlob{}, fmt.Errorf("%w %q: use /** for the whole tree", ErrInvalidFileGlob, pattern)
+	}
+	if path.Clean(pattern) != pattern {
+		return FileGlob{}, fmt.Errorf("%w %q: path must be clean", ErrInvalidFileGlob, pattern)
+	}
+	dir := path.Dir(pattern)
 	if strings.ContainsAny(dir, "*?[") {
 		return FileGlob{}, fmt.Errorf("%w %q: wildcards are not allowed in directory components", ErrInvalidFileGlob, pattern)
 	}
-	base := filepath.Base(pattern)
-	if _, err := filepath.Match(base, ""); err != nil {
+	base := path.Base(pattern)
+	if _, err := path.Match(base, ""); err != nil {
 		return FileGlob{}, fmt.Errorf("%w %q: %v", ErrInvalidFileGlob, pattern, err)
 	}
 	return FileGlob{raw: pattern, dir: dir, pattern: base}, nil
@@ -82,33 +94,35 @@ func (g FileGlob) Pattern() string { return g.pattern }
 // Subtree reports whether g matches an entire directory tree (/**).
 func (g FileGlob) Subtree() bool { return g.subtree }
 
-// Matches reports whether filepath.Clean(path) is matched by g.
-func (g FileGlob) Matches(path string) bool {
-	if path == "" {
+// Matches reports whether path.Clean(p) is matched by g.
+func (g FileGlob) Matches(p string) bool {
+	if p == "" {
 		return false
 	}
-	clean := filepath.Clean(path)
+	clean := path.Clean(p)
 	if g.subtree {
 		if g.dir == "/" {
 			return strings.HasPrefix(clean, "/")
 		}
 		return clean == g.dir || strings.HasPrefix(clean, g.dir+"/")
 	}
-	if filepath.Dir(clean) != g.dir {
+	if path.Dir(clean) != g.dir {
 		return false
 	}
-	ok, err := filepath.Match(g.pattern, filepath.Base(clean))
+	ok, err := path.Match(g.pattern, path.Base(clean))
 	return err == nil && ok
 }
 
 // Regex returns an anchored POSIX-ERE-compatible regular expression equivalent
-// to g (matching cleaned paths).
+// to g (matching cleaned paths). A subtree is matched with (/[^/]*)* rather
+// than .* since the latter does not match a newline in some dialects, and a
+// path containing one would then escape a rule that denies the tree.
 func (g FileGlob) Regex() string {
 	if g.subtree {
 		if g.dir == "/" {
-			return "^/.*$"
+			return "^(/[^/]*)+$"
 		}
-		return "^" + regexp.QuoteMeta(g.dir) + "(/.*)?$"
+		return "^" + regexp.QuoteMeta(g.dir) + "(/[^/]*)*$"
 	}
 	prefix := regexp.QuoteMeta(g.dir)
 	if g.dir != "/" {
@@ -148,7 +162,7 @@ func writeGlobCharClass(b *strings.Builder, pat string, start int) int {
 		b.WriteString("^/")
 		i++
 	}
-	// A leading ']' inside [...] is a literal character in filepath.Match.
+	// A leading ']' inside [...] is a literal character in path.Match.
 	if i < len(pat) && pat[i] == ']' {
 		b.WriteByte(']')
 		i++
@@ -161,8 +175,9 @@ func writeGlobCharClass(b *strings.Builder, pat string, start int) int {
 	return i
 }
 
-// FileRegex represents a compiled regular expression for read_regex or
-// write_regex.
+// FileRegex represents a compiled regular expression for read_regex,
+// write_regex or exec_regex. It must match the whole of a cleaned path, so
+// that a pattern such as /tmp does not also match /var/tmpfoo or /home/x/tmp/y.
 type FileRegex struct {
 	raw string
 	re  *regexp.Regexp
@@ -173,7 +188,7 @@ func ParseFileRegex(pattern string) (FileRegex, error) {
 	if pattern == "" {
 		return FileRegex{}, fmt.Errorf("%w: empty pattern", ErrInvalidFileRegex)
 	}
-	re, err := regexp.Compile(pattern)
+	re, err := regexp.Compile(`^(?:` + pattern + `)$`)
 	if err != nil {
 		return FileRegex{}, fmt.Errorf("%w %q: %v", ErrInvalidFileRegex, pattern, err)
 	}
@@ -183,13 +198,14 @@ func ParseFileRegex(pattern string) (FileRegex, error) {
 // String returns the original regular expression string.
 func (r FileRegex) String() string { return r.raw }
 
-// Regexp returns the compiled *regexp.Regexp.
+// Regexp returns the compiled *regexp.Regexp, which is the original expression
+// anchored at both ends.
 func (r FileRegex) Regexp() *regexp.Regexp { return r.re }
 
-// Matches reports whether filepath.Clean(path) matches r.
-func (r FileRegex) Matches(path string) bool {
-	if r.re == nil || path == "" {
+// Matches reports whether path.Clean(p) matches r.
+func (r FileRegex) Matches(p string) bool {
+	if r.re == nil || p == "" {
 		return false
 	}
-	return r.re.MatchString(filepath.Clean(path))
+	return r.re.MatchString(path.Clean(p))
 }

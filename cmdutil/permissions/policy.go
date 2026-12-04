@@ -12,19 +12,37 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 )
 
-// RuleList holds compiled Permission instances evaluated uniformly for either
-// a deny or an allow pass.
-type RuleList struct {
-	Rules []Permission
+var grantsEnabled atomic.Bool
+
+func init() {
+	grantsEnabled.Store(true)
 }
 
-// Evaluate checks req against every rule matching req.Kind() in rl, returning
-// true and the matching reason on the first match.
-func (rl RuleList) Evaluate(ctx context.Context, req Request) (bool, string, error) {
+// KillSwitch permanently disables all permission grants for the remainder of the
+// process. Once called, Decision.Allowed returns false, Decision.Allow returns
+// nil, Decision.Env returns nil, and Decision.Permits denies all requests.
+func KillSwitch() {
+	grantsEnabled.Store(false)
+}
+
+// KillSwitchActive reports whether KillSwitch has been activated.
+func KillSwitchActive() bool {
+	return !grantsEnabled.Load()
+}
+
+type noCopy struct{}
+
+func (*noCopy) Lock()   {}
+func (*noCopy) Unlock() {}
+
+type ruleList []Permission
+
+func (rl ruleList) evaluate(ctx context.Context, req Request) (bool, string, error) {
 	kind := req.Kind()
-	for _, r := range rl.Rules {
+	for _, r := range rl {
 		if r.Kind() != kind {
 			continue
 		}
@@ -39,48 +57,41 @@ func (rl RuleList) Evaluate(ctx context.Context, req Request) (bool, string, err
 	return false, "", nil
 }
 
-// PermissionSet holds the compiled deny and allow rules for an action or
-// named permission set.
-type PermissionSet struct {
-	Deny  RuleList
-	Allow RuleList
+type permissionSet struct {
+	deny  ruleList
+	allow ruleList
 }
 
-// Check evaluates req using the same Evaluate surface for Deny and then Allow:
-// any Deny match denies the request; otherwise any Allow match permits it.
-func (ps *PermissionSet) Check(ctx context.Context, req Request) (Decision, error) {
-	if matched, reason, err := ps.Deny.Evaluate(ctx, req); err != nil {
-		return Decision{}, err
+func evaluatePermissionRules(ctx context.Context, deny, allow ruleList, req Request) (bool, string, error) {
+	if matched, reason, err := deny.evaluate(ctx, req); err != nil {
+		return false, "", err
 	} else if matched {
-		return Decision{Allowed: false, Reason: reason}, nil
+		return false, reason, nil
 	}
-	if matched, reason, err := ps.Allow.Evaluate(ctx, req); err != nil {
-		return Decision{}, err
+	if matched, reason, err := allow.evaluate(ctx, req); err != nil {
+		return false, "", err
 	} else if matched {
-		return Decision{Allowed: true, Reason: reason}, nil
+		return true, reason, nil
 	}
-	return Decision{Allowed: false, Reason: "no matching allow rule"}, nil
+	return false, "no matching allow rule", nil
 }
 
-// FilterEnv filters environ ("KEY=VALUE") by evaluating each variable name
-// against Deny then Allow for KindEnv, and then applying any EnvSetter rules
-// (such as env_set) in order.
-func (ps *PermissionSet) FilterEnv(ctx context.Context, environ []string) ([]string, error) {
+func (ps *permissionSet) filterEnv(ctx context.Context, environ []string) ([]string, error) {
 	kept := make(map[string]string)
 	for _, entry := range environ {
 		k, v, ok := strings.Cut(entry, "=")
 		if !ok {
 			continue
 		}
-		dec, err := ps.Check(ctx, EnvRequest{Name: k})
+		allowed, _, err := evaluatePermissionRules(ctx, ps.deny, ps.allow, EnvRequest{Name: k})
 		if err != nil {
 			return nil, err
 		}
-		if dec.Allowed {
+		if allowed {
 			kept[k] = v
 		}
 	}
-	for _, s := range Of[EnvSetter](ps.Allow.Rules) {
+	for _, s := range Of[EnvSetter](ps.allow) {
 		s.ApplyEnv(kept)
 	}
 	keys := slices.Sorted(maps.Keys(kept))
@@ -91,25 +102,142 @@ func (ps *PermissionSet) FilterEnv(ctx context.Context, environ []string) ([]str
 	return out, nil
 }
 
-// Decision describes the outcome of Policy.CheckAction or PermissionSet.Check.
+// The methods of a Decision, each of which may be called once.
+const (
+	useAllowed uint32 = 1 << iota
+	useAction
+	useArgv
+	useEnv
+	useReason
+	useAllow
+	useDeny
+	usePermits
+	// useState are the methods that return what is needed to act on a decision,
+	// using any of them makes the decision unusable. Allowed, Action and Reason
+	// are informational.
+	useState = useArgv | useEnv | useAllow | useDeny | usePermits
+)
+
+// Decision describes the outcome of Policy.CheckAction. It is opaque and
+// non-copyable, and the methods that are essential to running an action
+// (Argv, Env, Allow, Deny, Permits) can only be called once each, the
+// other methods (Allowed, Action, Reason) are considered
+// informational and can be called multiple times as can Expired.
+// Second and subsequent calls to an 'expired' method return nil.
+// This behaviour prevents a Decision from being used more than once
+// and hence enables a kill switch that can disable all future
+// actions without concern for cached previous decisions.
+//
+// A Decision is also disabled by KillSwitch, which is process-wide and cannot
+// be undone. Once the KillSwitch is activated all future decisions are
+// created as immediately expired.
 type Decision struct {
-	Allowed bool
-	Action  string       // matched action name, if any
-	Argv    []string     // requested command line
-	Env     []string     // resolved environment for Argv
-	Reason  string       // explanation or matched rule
-	Allow   []Permission // granted allow permissions for the matched action
-	Deny    []Permission // deny permissions for the matched action
+	_noCopy noCopy //nolint:unused // enforces non-copyability via go vet copylocks
+
+	used    atomic.Uint32 // bitmap of the methods already called.
+	allowed bool
+	action  string
+	argv    []string
+	env     []string
+	reason  string
+	allow   []Permission
+	deny    []Permission
 }
 
-// Check evaluates req against the Allow and Deny permissions carried on d.
-func (d Decision) Check(ctx context.Context, req Request) (Decision, error) {
-	ps := PermissionSet{
-		Deny:  RuleList{Rules: d.Deny},
-		Allow: RuleList{Rules: d.Allow},
+// take reports whether d may still be used and, if so, marks method m as used.
+func (d *Decision) take(m uint32) bool {
+	if d == nil || !grantsEnabled.Load() {
+		return false
 	}
-	return ps.Check(ctx, req)
+	return d.used.Or(m)&m == 0
 }
+
+// Allowed reports whether the requested action is permitted.
+func (d *Decision) Allowed() bool {
+	return d.take(useAllowed) && d.allowed
+}
+
+// Expired reports whether any of Argv, Env, Allow, Deny or Permits has been
+// called, or KillSwitch has been activated, either of which leaves the
+// Decision unusable. Allowed, Action and Reason are informational and can
+// be always be called.
+func (d *Decision) Expired() bool {
+	if d == nil || !grantsEnabled.Load() {
+		return true
+	}
+	return d.used.Load()&useState != 0
+}
+
+// Action returns the matched action name, if any.
+func (d *Decision) Action() string {
+	if !d.take(useAction) {
+		return ""
+	}
+	return d.action
+}
+
+// Argv returns a copy of the requested command line.
+func (d *Decision) Argv() []string {
+	if !d.take(useArgv) {
+		return nil
+	}
+	return slices.Clone(d.argv)
+}
+
+// Env returns a copy of the resolved environment for the command.
+func (d *Decision) Env() []string {
+	if !d.take(useEnv) {
+		return nil
+	}
+	return slices.Clone(d.env)
+}
+
+// Reason returns the explanation or matched rule for the decision.
+func (d *Decision) Reason() string {
+	if !grantsEnabled.Load() {
+		return reasonKillSwitch
+	}
+	if !d.take(useReason) {
+		return ""
+	}
+	return d.reason
+}
+
+// Allow returns a copy of the granted allow permissions for the matched action.
+// AllowOf consumes it.
+func (d *Decision) Allow() []Permission {
+	if !d.take(useAllow) {
+		return nil
+	}
+	return slices.Clone(d.allow)
+}
+
+// Deny returns a copy of the deny permissions for the matched action. DenyOf
+// consumes it.
+func (d *Decision) Deny() []Permission {
+	if !d.take(useDeny) {
+		return nil
+	}
+	return slices.Clone(d.deny)
+}
+
+// Permits reports whether req is permitted by the deny and allow rules carried
+// on d, returning the matching reason. As it may be called once, it answers
+// for a single request.
+func (d *Decision) Permits(ctx context.Context, req Request) (bool, string, error) {
+	if !grantsEnabled.Load() {
+		return false, reasonKillSwitch, nil
+	}
+	if d == nil {
+		return false, "no matching allow rule", nil
+	}
+	if !d.take(usePermits) {
+		return false, "decision already used", nil
+	}
+	return evaluatePermissionRules(ctx, d.deny, d.allow, req)
+}
+
+const reasonKillSwitch = "permissions disabled by kill switch"
 
 type compiledMatcher struct {
 	command *regexp.Regexp
@@ -189,11 +317,12 @@ func (cm compiledMatcher) match(argv []string) bool {
 type compiledAction struct {
 	name    string
 	matcher compiledMatcher
-	perms   *PermissionSet
+	perms   *permissionSet
 }
 
 // Policy is a compiled configuration ready to evaluate actions, environments,
-// and system-interaction permissions.
+// and system-interaction permissions. The zero value, and a nil Policy, permit
+// nothing, as does any Policy once KillSwitch has been called.
 type Policy struct {
 	deny  []compiledAction
 	allow []compiledAction
@@ -224,7 +353,7 @@ func (c *Config) Compile(ctx context.Context, regs ...*Registry) (*Policy, error
 	comp := &compiler{
 		cfg:      c,
 		regs:     regs,
-		resolved: make(map[string]*PermissionSet),
+		resolved: make(map[string]*permissionSet),
 		visiting: make(map[string]bool),
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.Permissions)) {
@@ -247,7 +376,7 @@ func (c *Config) Compile(ctx context.Context, regs ...*Registry) (*Policy, error
 type compiler struct {
 	cfg      *Config
 	regs     []*Registry
-	resolved map[string]*PermissionSet
+	resolved map[string]*permissionSet
 	visiting map[string]bool
 }
 
@@ -261,17 +390,17 @@ func (comp *compiler) compileActions(ctx context.Context, specs []ActionSpec, wi
 			seenNames[spec.Name] = true
 		}
 		if !withPerms && len(spec.Permissions) > 0 {
-			return nil, fmt.Errorf("action[%d] (%s): deny actions cannot have permissions", i, spec.Name)
+			return nil, fmt.Errorf("action[%d] (%s): deny actions cannot have permissions", i, spec.NameOrMatch())
 		}
 		matcher, err := compileActionMatch(spec.Match)
 		if err != nil {
-			return nil, fmt.Errorf("action[%d] (%s): %w", i, spec.Name, err)
+			return nil, fmt.Errorf("action[%d] (%s): %w", i, spec.NameOrMatch(), err)
 		}
-		var perms *PermissionSet
+		var perms *permissionSet
 		if withPerms {
 			perms, err = comp.compileList(ctx, spec.Permissions)
 			if err != nil {
-				return nil, fmt.Errorf("action[%d] (%s): %w", i, spec.Name, err)
+				return nil, fmt.Errorf("action[%d] (%s): %w", i, spec.NameOrMatch(), err)
 			}
 		}
 		out = append(out, compiledAction{
@@ -283,7 +412,7 @@ func (comp *compiler) compileActions(ctx context.Context, specs []ActionSpec, wi
 	return out, nil
 }
 
-func (comp *compiler) resolveNamed(ctx context.Context, name string) (*PermissionSet, error) {
+func (comp *compiler) resolveNamed(ctx context.Context, name string) (*permissionSet, error) {
 	if ps, ok := comp.resolved[name]; ok {
 		return ps, nil
 	}
@@ -304,8 +433,8 @@ func (comp *compiler) resolveNamed(ctx context.Context, name string) (*Permissio
 	return ps, nil
 }
 
-func (comp *compiler) compileList(ctx context.Context, exprs []string) (*PermissionSet, error) {
-	ps := &PermissionSet{}
+func (comp *compiler) compileList(ctx context.Context, exprs []string) (*permissionSet, error) {
+	ps := &permissionSet{}
 	for _, raw := range exprs {
 		expr, err := parseExpr(raw)
 		if err != nil {
@@ -322,16 +451,16 @@ func (comp *compiler) compileList(ctx context.Context, exprs []string) (*Permiss
 			return nil, err
 		}
 		if isDeny {
-			ps.Deny.Rules = append(ps.Deny.Rules, perm)
+			ps.deny = append(ps.deny, perm)
 		} else {
-			ps.Allow.Rules = append(ps.Allow.Rules, perm)
+			ps.allow = append(ps.allow, perm)
 		}
 	}
 	return ps, nil
 }
 
 // compileUse appends the rules of the named permissions referenced by expr to ps.
-func (comp *compiler) compileUse(ctx context.Context, ps *PermissionSet, expr parsedExpr, raw string) error {
+func (comp *compiler) compileUse(ctx context.Context, ps *permissionSet, expr parsedExpr, raw string) error {
 	if expr.deny {
 		return fmt.Errorf("cannot negate use(...) in %q", raw)
 	}
@@ -343,8 +472,8 @@ func (comp *compiler) compileUse(ctx context.Context, ps *PermissionSet, expr pa
 		if err != nil {
 			return err
 		}
-		ps.Deny.Rules = append(ps.Deny.Rules, sub.Deny.Rules...)
-		ps.Allow.Rules = append(ps.Allow.Rules, sub.Allow.Rules...)
+		ps.deny = append(ps.deny, sub.deny...)
+		ps.allow = append(ps.allow, sub.allow...)
 	}
 	return nil
 }
@@ -369,7 +498,7 @@ func (comp *compiler) compilePermission(ctx context.Context, expr parsedExpr, ra
 		return nil, false, fmt.Errorf("%q: %w", raw, err)
 	}
 	if f, ok := essentialFunc(funcName); ok && perm.Kind() != f.Kind {
-		return nil, false, fmt.Errorf("%q: %s must report kind %q, not %q", raw, expr.name, f.Kind, perm.Kind())
+		return nil, false, fmt.Errorf("%q: %s must report kind %q, not %q", raw, funcName, f.Kind, perm.Kind())
 	}
 	if _, ok := perm.(EnvSetter); ok && expr.deny {
 		return nil, false, fmt.Errorf("cannot negate %s in %q", expr.name, raw)
@@ -408,39 +537,49 @@ func resolveGlobCall(name string, args []string) (string, []string, error) {
 }
 
 // CheckAction evaluates argv against the policy's deny actions and then its
-// allow actions, returning a Decision containing the requested Argv, filtered
-// Env, and granted/denied Permission instances.
-func (p *Policy) CheckAction(ctx context.Context, argv, environ []string) (Decision, error) {
+// allow actions, returning a Decision containing the requested argv, filtered
+// environment, and granted/denied Permission instances.
+func (p *Policy) CheckAction(ctx context.Context, argv, environ []string) (*Decision, error) {
+	if p == nil {
+		p = &Policy{}
+	}
+	if !grantsEnabled.Load() {
+		return &Decision{
+			allowed: false,
+			argv:    slices.Clone(argv),
+			reason:  reasonKillSwitch,
+		}, nil
+	}
 	if act, ok := matchActions(p.deny, argv); ok {
 		reason := "denied by a deny action"
 		if act.name != "" {
 			reason = fmt.Sprintf("denied by action %q", act.name)
 		}
-		return Decision{
-			Allowed: false,
-			Action:  act.name,
-			Argv:    slices.Clone(argv),
-			Reason:  reason,
+		return &Decision{
+			allowed: false,
+			action:  act.name,
+			argv:    slices.Clone(argv),
+			reason:  reason,
 		}, nil
 	}
 	if act, ok := matchActions(p.allow, argv); ok {
-		env, err := act.perms.FilterEnv(ctx, environ)
+		env, err := act.perms.filterEnv(ctx, environ)
 		if err != nil {
-			return Decision{}, err
+			return nil, err
 		}
-		return Decision{
-			Allowed: true,
-			Action:  act.name,
-			Argv:    slices.Clone(argv),
-			Env:     env,
-			Allow:   slices.Clone(act.perms.Allow.Rules),
-			Deny:    slices.Clone(act.perms.Deny.Rules),
+		return &Decision{
+			allowed: true,
+			action:  act.name,
+			argv:    slices.Clone(argv),
+			env:     env,
+			allow:   slices.Clone(act.perms.allow),
+			deny:    slices.Clone(act.perms.deny),
 		}, nil
 	}
-	return Decision{
-		Allowed: false,
-		Argv:    slices.Clone(argv),
-		Reason:  "no matching allow action",
+	return &Decision{
+		allowed: false,
+		argv:    slices.Clone(argv),
+		reason:  "no matching allow action",
 	}, nil
 }
 

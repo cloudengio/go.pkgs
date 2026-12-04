@@ -135,8 +135,8 @@ allow:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dec, err := pol.CheckAction(t.Context(), []string{"mytool", "status"}, nil); err != nil || !dec.Allowed {
-		t.Errorf("expected anchored match allowed: %+v, err=%v", dec, err)
+	if dec, err := pol.CheckAction(t.Context(), []string{"mytool", "status"}, nil); err != nil || !dec.Allowed() {
+		t.Errorf("expected anchored match allowed: %v, err=%v", dec, err)
 	}
 }
 
@@ -169,27 +169,27 @@ func TestPolicyCheckActionAndEnv(t *testing.T) {
 
 	// Denied by actions.deny.
 	dec, err := pol.CheckAction(ctx, []string{"rm", "-rf", "/"}, hostEnv)
-	if err != nil || dec.Allowed || !slices.Equal(dec.Argv, []string{"rm", "-rf", "/"}) {
-		t.Fatalf("unexpected rm -rf decision: %+v, err=%v", dec, err)
+	if err != nil || dec.Allowed() || !slices.Equal(dec.Argv(), []string{"rm", "-rf", "/"}) {
+		t.Fatalf("unexpected rm -rf decision: %v, err=%v", dec, err)
 	}
 
 	// Denied by default when no allow matches.
 	dec, err = pol.CheckAction(ctx, []string{"ls", "/tmp"}, hostEnv)
-	if err != nil || dec.Allowed {
-		t.Fatalf("expected unmatched ls /tmp to be denied: %+v, err=%v", dec, err)
+	if err != nil || dec.Allowed() {
+		t.Fatalf("expected unmatched ls /tmp to be denied: %v, err=%v", dec, err)
 	}
 
 	// Allowed by structured {program, args} matcher (anonymous action).
 	dec, err = pol.CheckAction(ctx, []string{"ls", "-la"}, hostEnv)
-	if err != nil || !dec.Allowed || dec.Action != "" {
-		t.Fatalf("expected anonymous ls -la to be allowed, got %+v, err=%v", dec, err)
+	if err != nil || !dec.Allowed() || dec.Action() != "" {
+		t.Fatalf("expected anonymous ls -la to be allowed, got %v, err=%v", dec, err)
 	}
 
 	// Allowed by inspect action.
 	argv := []string{"mytool", "inspect", "/workspace"}
 	dec, err = pol.CheckAction(ctx, argv, hostEnv)
-	if err != nil || !dec.Allowed || dec.Action != "inspect" || !slices.Equal(dec.Argv, argv) {
-		t.Fatalf("unexpected inspect decision: %+v, err=%v", dec, err)
+	if err != nil || !dec.Allowed() || dec.Action() != "inspect" || !slices.Equal(dec.Argv(), argv) {
+		t.Fatalf("unexpected inspect decision: %v, err=%v", dec, err)
 	}
 
 	wantEnv := []string{
@@ -198,17 +198,32 @@ func TestPolicyCheckActionAndEnv(t *testing.T) {
 		"MYTOOL_MODE=sandboxed",
 		"PATH=/usr/bin",
 	}
-	if !slices.Equal(dec.Env, wantEnv) {
-		t.Errorf("got Env %v, want %v", dec.Env, wantEnv)
+	if !slices.Equal(dec.Env(), wantEnv) {
+		t.Errorf("got Env %v, want %v", dec.Env(), wantEnv)
 	}
+}
+
+// permitsFresh evaluates req against a new Decision for argv, since a Decision
+// answers one request only.
+func permitsFresh(t *testing.T, pol *permissions.Policy, argv []string, req permissions.Request) (bool, string) {
+	t.Helper()
+	dec, err := pol.CheckAction(t.Context(), argv, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed, reason, err := dec.Permits(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return allowed, reason
 }
 
 func TestPolicyCheckPermissions(t *testing.T) {
 	ctx := t.Context()
 	pol := mustCompileTestPolicy(t)
 	dec, err := pol.CheckAction(ctx, []string{"mytool", "inspect", "/workspace"}, nil)
-	if err != nil || !dec.Allowed {
-		t.Fatalf("CheckAction failed: %+v, err=%v", dec, err)
+	if err != nil || !dec.Allowed() {
+		t.Fatalf("CheckAction failed: %v, err=%v", dec, err)
 	}
 
 	for _, tc := range []struct {
@@ -221,12 +236,9 @@ func TestPolicyCheckPermissions(t *testing.T) {
 		{permissions.EnvRequest{Name: "GOPATH"}, true},
 		{permissions.EnvRequest{Name: "AWS_SECRET"}, false},
 	} {
-		d, err := dec.Check(ctx, tc.req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if d.Allowed != tc.want {
-			t.Errorf("Check(%#v) = %v, want %v (reason: %s)", tc.req, d.Allowed, tc.want, d.Reason)
+		allowed, reason := permitsFresh(t, pol, []string{"mytool", "inspect", "/workspace"}, tc.req)
+		if allowed != tc.want {
+			t.Errorf("Permits(%#v) = %v, want %v (reason: %s)", tc.req, allowed, tc.want, reason)
 		}
 	}
 
@@ -328,17 +340,17 @@ allow:
 			t.Fatal(err)
 		}
 		dec, err := pol.CheckAction(t.Context(), []string{"fetch"}, nil)
-		if err != nil || !dec.Allowed {
-			t.Fatalf("CheckAction failed: %+v, err=%v", dec, err)
+		if err != nil || !dec.Allowed() {
+			t.Fatalf("CheckAction failed: %v, err=%v", dec, err)
 		}
 
-		d, err := dec.Check(t.Context(), networkRequest{HostPort: "api.github.com:443"})
-		if err != nil || !d.Allowed {
-			t.Errorf("expected api.github.com:443 allowed, got %+v, err=%v", d, err)
+		allowed, reason, err := dec.Permits(t.Context(), networkRequest{HostPort: "api.github.com:443"})
+		if err != nil || !allowed {
+			t.Errorf("expected api.github.com:443 allowed, got %v (%s), err=%v", allowed, reason, err)
 		}
-		d, err = dec.Check(t.Context(), networkRequest{HostPort: "169.254.169.254:80"})
-		if err != nil || d.Allowed {
-			t.Errorf("expected metadata IP denied, got %+v, err=%v", d, err)
+		allowed, reason, err = dec.Permits(t.Context(), networkRequest{HostPort: "169.254.169.254:80"})
+		if err != nil || allowed {
+			t.Errorf("expected metadata IP denied, got %v (%s), err=%v", allowed, reason, err)
 		}
 
 		var rules []string
@@ -429,8 +441,8 @@ func TestEnvFilePermissionAndYAMLParser(t *testing.T) {
 	}
 
 	dec, err := pol.CheckAction(t.Context(), []string{"make", "test"}, []string{"PATH=/usr/bin", "IGNORED=1"})
-	if err != nil || !dec.Allowed {
-		t.Fatalf("CheckAction failed: %+v, err=%v", dec, err)
+	if err != nil || !dec.Allowed() {
+		t.Fatalf("CheckAction failed: %v, err=%v", dec, err)
 	}
 	wantEnv := []string{
 		"EXTRA=ok",
@@ -439,13 +451,12 @@ func TestEnvFilePermissionAndYAMLParser(t *testing.T) {
 		"SHARED=from2",
 		"WORKSPACE=/repo",
 	}
-	if !slices.Equal(dec.Env, wantEnv) {
-		t.Errorf("got Env %v, want %v", dec.Env, wantEnv)
+	if !slices.Equal(dec.Env(), wantEnv) {
+		t.Errorf("got Env %v, want %v", dec.Env(), wantEnv)
 	}
 
-	d, err := dec.Check(t.Context(), permissions.ActionRequest{Argv: []string{"go", "test", "/repo"}})
-	if err != nil || !d.Allowed {
-		t.Errorf("expected expanded WORKSPACE action allowed: %+v, err=%v", d, err)
+	if allowed, _, err := dec.Permits(t.Context(), permissions.ActionRequest{Argv: []string{"go", "test", "/repo"}}); err != nil || !allowed {
+		t.Errorf("expected expanded WORKSPACE action allowed: %v, err=%v", allowed, err)
 	}
 	envPerms := permissions.AllowOf[*permissions.EnvFilePermission](dec)
 	if len(envPerms) != 1 || !slices.Equal(envPerms[0].Files(), []string{env1, env2}) {
@@ -475,11 +486,11 @@ func TestYAMLParserWithExpandMapping(t *testing.T) {
 		t.Fatal(err)
 	}
 	mapDec, err := mapPol.CheckAction(t.Context(), []string{"cat", "/srv/app/x"}, nil)
-	if err != nil || !mapDec.Allowed {
-		t.Fatalf("CheckAction failed: %+v, err=%v", mapDec, err)
+	if err != nil || !mapDec.Allowed() {
+		t.Fatalf("CheckAction failed: %v, err=%v", mapDec, err)
 	}
-	if d, err := mapDec.Check(t.Context(), permissions.ActionRequest{Argv: []string{"echo", "/srv/app"}}); err != nil || !d.Allowed {
-		t.Errorf("expected /srv/app allowed via WithExpandMapping: %+v, err=%v", d, err)
+	if allowed, _, err := mapDec.Permits(t.Context(), permissions.ActionRequest{Argv: []string{"echo", "/srv/app"}}); err != nil || !allowed {
+		t.Errorf("expected /srv/app allowed via WithExpandMapping: %v, err=%v", allowed, err)
 	}
 
 	// JSON variable expansion via cmdjson.WithExpandMapping.
@@ -500,11 +511,11 @@ func TestYAMLParserWithExpandMapping(t *testing.T) {
 		t.Fatal(err)
 	}
 	jsonDec, err := jsonPol.CheckAction(t.Context(), []string{"cat", "/srv/json/x"}, nil)
-	if err != nil || !jsonDec.Allowed {
-		t.Fatalf("JSON CheckAction failed: %+v, err=%v", jsonDec, err)
+	if err != nil || !jsonDec.Allowed() {
+		t.Fatalf("JSON CheckAction failed: %v, err=%v", jsonDec, err)
 	}
-	if d, err := jsonDec.Check(t.Context(), permissions.ActionRequest{Argv: []string{"echo", "/srv/json"}}); err != nil || !d.Allowed {
-		t.Errorf("expected /srv/json allowed via cmdjson.WithExpandMapping: %+v, err=%v", d, err)
+	if allowed, _, err := jsonDec.Permits(t.Context(), permissions.ActionRequest{Argv: []string{"echo", "/srv/json"}}); err != nil || !allowed {
+		t.Errorf("expected /srv/json allowed via cmdjson.WithExpandMapping: %v, err=%v", allowed, err)
 	}
 }
 
@@ -548,17 +559,17 @@ allow:
 	}
 
 	// Explicit args: [] allows zero arguments and rejects any argument.
-	if dec, err := pol.CheckAction(t.Context(), []string{"tool"}, nil); err != nil || !dec.Allowed {
-		t.Errorf("expected tool with 0 args allowed: %+v, err=%v", dec, err)
+	if dec, err := pol.CheckAction(t.Context(), []string{"tool"}, nil); err != nil || !dec.Allowed() {
+		t.Errorf("expected tool with 0 args allowed: %v, err=%v", dec, err)
 	}
-	if dec, err := pol.CheckAction(t.Context(), []string{"tool", "--dangerous"}, nil); err != nil || dec.Allowed {
-		t.Errorf("expected tool --dangerous denied when args: []: %+v, err=%v", dec, err)
+	if dec, err := pol.CheckAction(t.Context(), []string{"tool", "--dangerous"}, nil); err != nil || dec.Allowed() {
+		t.Errorf("expected tool --dangerous denied when args: []: %v, err=%v", dec, err)
 	}
 
 	// Omitted args allows zero or arbitrary arguments.
 	for _, argv := range [][]string{{"anytool"}, {"anytool", "--flag", "val"}} {
-		if dec, err := pol.CheckAction(t.Context(), argv, nil); err != nil || !dec.Allowed {
-			t.Errorf("expected %v allowed when args omitted: %+v, err=%v", argv, dec, err)
+		if dec, err := pol.CheckAction(t.Context(), argv, nil); err != nil || !dec.Allowed() {
+			t.Errorf("expected %v allowed when args omitted: %v, err=%v", argv, dec, err)
 		}
 	}
 }
@@ -585,8 +596,8 @@ allow:
 		"git status extra":    false,
 	} {
 		dec, err := p.CheckAction(ctx, strings.Fields(argv), nil)
-		if err != nil || dec.Allowed != want {
-			t.Errorf("%q: got %v, want %v, err=%v", argv, dec.Allowed, want, err)
+		if err != nil || dec.Allowed() != want {
+			t.Errorf("%q: got %v, want %v, err=%v", argv, dec.Allowed(), want, err)
 		}
 	}
 }
@@ -594,9 +605,9 @@ allow:
 func TestCompileRejectsIneffectiveConfig(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct{ name, spec, msg string }{
-		{"empty regex", "allow:\n  - match: ls\n    permissions: [\"env_allow('')\"]\n", "empty regex"},
-		{"negated env_set", "allow:\n  - match: ls\n    permissions: [\"!env_set('A=1')\"]\n", "cannot negate"},
-		{"deny permissions", "deny:\n  - match: rm\n    permissions: [\"env_allow('X')\"]\n", "deny actions cannot have permissions"},
+		{"empty regex", "allow:\n  - match: ls\n    permissions: [\"env_allow('')\"]\n", "action[0] (ls): \"env_allow('')\": env_allow: empty regex"},
+		{"negated env_set", "allow:\n  - match: ls\n    permissions: [\"!env_set('A=1')\"]\n", "action[0] (ls): cannot negate"},
+		{"deny permissions", "deny:\n  - match: rm\n    permissions: [\"env_allow('X')\"]\n", "action[0] (rm): deny actions cannot have permissions"},
 	} {
 		cfg, err := permissions.ParseYAML([]byte(tc.spec))
 		if err != nil {
@@ -620,19 +631,19 @@ func TestUnnamedDenyReason(t *testing.T) {
 		t.Fatal(err)
 	}
 	dec, err := p.CheckAction(ctx, []string{"rm", "x"}, nil)
-	if err != nil || dec.Allowed || strings.Contains(dec.Reason, `""`) {
-		t.Errorf("unexpected: %+v, %v", dec, err)
+	if err != nil || dec.Allowed() || strings.Contains(dec.Reason(), `""`) {
+		t.Errorf("unexpected: %v, %v", dec, err)
 	}
 }
 
-func assertFileCheck(t *testing.T, dec permissions.Decision, op, path string, want bool) {
+func assertFileCheck(t *testing.T, dec *permissions.Decision, op, path string, want bool) {
 	t.Helper()
-	d, err := dec.Check(t.Context(), permissions.FileRequest{Op: op, Path: path})
+	allowed, _, err := dec.Permits(t.Context(), permissions.FileRequest{Op: op, Path: path})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Allowed != want {
-		t.Errorf("FileRequest(%s, %q) = %v, want %v", op, path, d.Allowed, want)
+	if allowed != want {
+		t.Errorf("FileRequest(%s, %q) = %v, want %v", op, path, allowed, want)
 	}
 }
 
@@ -677,21 +688,230 @@ allow:
 
 	for _, cmd := range [][]string{{"ls"}, {"grep", "foo"}} {
 		dec, err := pol.CheckAction(ctx, cmd, []string{"PATH=/bin"})
-		if err != nil || !dec.Allowed {
-			t.Fatalf("%v: %+v, err=%v", cmd, dec, err)
+		if err != nil || !dec.Allowed() {
+			t.Fatalf("%v: %v, err=%v", cmd, dec, err)
 		}
 		assertFileCheck(t, dec, permissions.KindFileRead, filepath.Join(cwd, "a.go"), true)
 		assertFileCheck(t, dec, permissions.KindFileRead, filepath.Join(cwd, ".git", "config"), false)
 	}
 	dec, err := pol.CheckAction(ctx, []string{"cat", "x"}, []string{"PATH=/bin"})
-	if err != nil || !dec.Allowed {
-		t.Fatalf("cat decision unexpected: %+v, err=%v", dec, err)
+	if err != nil || !dec.Allowed() {
+		t.Fatalf("cat decision unexpected: %v, err=%v", dec, err)
 	}
-	if !slices.Equal(dec.Env, []string{"PATH=/bin"}) {
-		t.Errorf("cat env = %v, want [PATH=/bin]", dec.Env)
+	if !slices.Equal(dec.Env(), []string{"PATH=/bin"}) {
+		t.Errorf("cat env = %v, want [PATH=/bin]", dec.Env())
 	}
 	denied, err := pol.CheckAction(ctx, []string{"rm", "x"}, nil)
-	if err != nil || denied.Allowed {
-		t.Errorf("expected rm denied: %+v, err=%v", denied, err)
+	if err != nil || denied.Allowed() {
+		t.Errorf("expected rm denied: %v, err=%v", denied, err)
+	}
+}
+
+// TestDecisionEachMethodOnce verifies that every method of a Decision answers
+// once, in any order, and that Expired reports once a state-bearing method is used.
+func TestDecisionEachMethodOnce(t *testing.T) {
+	ctx := t.Context()
+	pol := mustCompileTestPolicy(t)
+	argv := []string{"mytool", "inspect", "/workspace"}
+	req := permissions.EnvRequest{Name: "GOPATH"}
+
+	methods := map[string]func(d *permissions.Decision) (first, second bool){
+		"Allowed": func(d *permissions.Decision) (bool, bool) { return d.Allowed(), d.Allowed() },
+		"Action":  func(d *permissions.Decision) (bool, bool) { return d.Action() != "", d.Action() != "" },
+		"Argv":    func(d *permissions.Decision) (bool, bool) { return d.Argv() != nil, d.Argv() != nil },
+		"Env":     func(d *permissions.Decision) (bool, bool) { return d.Env() != nil, d.Env() != nil },
+		"Reason": func(d *permissions.Decision) (bool, bool) {
+			return d.Reason() != "", d.Reason() != ""
+		},
+		"Allow": func(d *permissions.Decision) (bool, bool) { return d.Allow() != nil, d.Allow() != nil },
+		"Deny":  func(d *permissions.Decision) (bool, bool) { return d.Deny() != nil, d.Deny() != nil },
+		"Permits": func(d *permissions.Decision) (bool, bool) {
+			a, _, _ := d.Permits(ctx, req)
+			b, _, _ := d.Permits(ctx, req)
+			return a, b
+		},
+	}
+	// Reason is empty for an allowed decision, so only the methods that return
+	// something for this decision are asserted to do so the first time; Reason is
+	// checked separately on a denied decision below.
+	mustReturn := map[string]bool{
+		"Allowed": true, "Action": true, "Argv": true, "Env": true, "Allow": true, "Deny": true, "Permits": true,
+	}
+	for name, call := range methods {
+		dec, err := pol.CheckAction(ctx, argv, []string{"GOPATH=/go"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, second := call(dec)
+		if mustReturn[name] && !first {
+			t.Errorf("%v: the first call returned nothing", name)
+		}
+		if second {
+			t.Errorf("%v: the second call returned a value", name)
+		}
+		if want := name != "Allowed" && name != "Action" && name != "Reason"; dec.Expired() != want {
+			t.Errorf("%v: Expired() = %v, want %v", name, dec.Expired(), want)
+		}
+	}
+
+	dec, err := pol.CheckAction(ctx, argv, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dec.Expired() {
+		t.Fatal("fresh decision must not be expired")
+	}
+	dec.Allowed()
+	dec.Action()
+	dec.Reason()
+	if dec.Expired() {
+		t.Error("using Allowed, Action and Reason must not expire a decision")
+	}
+	dec.Argv()
+	if !dec.Expired() {
+		t.Error("using Argv must expire a decision")
+	}
+	if !((*permissions.Decision)(nil)).Expired() {
+		t.Fatal("nil Decision must report Expired() == true")
+	}
+}
+
+func TestDecisionReasonOnce(t *testing.T) {
+	ctx := t.Context()
+	pol := mustCompileTestPolicy(t)
+	denied, err := pol.CheckAction(ctx, []string{"rm", "-rf", "/"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if denied.Reason() == "" || denied.Reason() != "" {
+		t.Error("Reason() must return a non-empty reason once and empty on the second call")
+	}
+	if denied.Expired() {
+		t.Error("using Reason on a denied decision must not expire it")
+	}
+}
+
+// TestDecisionAllowOfOnce verifies that AllowOf and DenyOf consume the
+// permissions of the Decision, as they are obtained through Allow and Deny.
+func TestDecisionAllowOfOnce(t *testing.T) {
+	ctx := t.Context()
+	pol := mustCompileTestPolicy(t)
+	dec, err := pol.CheckAction(ctx, []string{"mytool", "inspect", "/workspace"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := permissions.AllowOf[*permissions.EnvAllowPermission](dec); len(got) == 0 {
+		t.Fatal("first AllowOf returned nothing")
+	}
+	if got := permissions.AllowOf[*permissions.EnvAllowPermission](dec); len(got) != 0 {
+		t.Errorf("second AllowOf returned %v", got)
+	}
+	if got := permissions.DenyOf[*permissions.EnvRemovePermission](dec); len(got) == 0 {
+		t.Fatal("first DenyOf returned nothing")
+	}
+}
+
+func TestActionMatchRawAndNameOrMatch(t *testing.T) {
+	yamlCfg, err := permissions.ParseYAML([]byte(`
+allow:
+  - name: named-cmd
+    match: '^echo\b'
+  - match: '^ls\b'
+  - match: {program: '^git$', args: ['status']}
+  - match:
+      program: '^cat$'
+      args: []
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantYAML := []struct {
+		raw         string
+		nameOrMatch string
+	}{
+		{`^echo\b`, "named-cmd"},
+		{`^ls\b`, `^ls\b`},
+		{`{program: '^git$', args: ['status']}`, `{program: '^git$', args: ['status']}`},
+		{"program: '^cat$'\nargs: []", "program: '^cat$'\nargs: []"},
+	}
+	for i, w := range wantYAML {
+		got := yamlCfg.Allow[i]
+		if got.Match.Raw != w.raw {
+			t.Errorf("yaml[%d].Match.Raw = %q, want %q", i, got.Match.Raw, w.raw)
+		}
+		if got.NameOrMatch() != w.nameOrMatch {
+			t.Errorf("yaml[%d].NameOrMatch() = %q, want %q", i, got.NameOrMatch(), w.nameOrMatch)
+		}
+	}
+
+	cloned := yamlCfg.Clone()
+	if cloned.Allow[1].NameOrMatch() != `^ls\b` {
+		t.Errorf("cloned NameOrMatch() = %q, want %q", cloned.Allow[1].NameOrMatch(), `^ls\b`)
+	}
+
+	jsonCfg, err := permissions.ParseJSON([]byte(`{
+  "allow": [
+    {"name": "named-cmd", "match": "^echo\\b"},
+    {"match": "^ls\\b"},
+    {"match": {"program": "^git$", "args": ["status"]}}
+  ]
+}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantJSON := []struct {
+		raw         string
+		nameOrMatch string
+	}{
+		{`^echo\b`, "named-cmd"},
+		{`^ls\b`, `^ls\b`},
+		{`{"program":"^git$","args":["status"]}`, `{"program":"^git$","args":["status"]}`},
+	}
+	for i, w := range wantJSON {
+		got := jsonCfg.Allow[i]
+		if got.Match.Raw != w.raw {
+			t.Errorf("json[%d].Match.Raw = %q, want %q", i, got.Match.Raw, w.raw)
+		}
+		if got.NameOrMatch() != w.nameOrMatch {
+			t.Errorf("json[%d].NameOrMatch() = %q, want %q", i, got.NameOrMatch(), w.nameOrMatch)
+		}
+	}
+}
+
+func TestConfigAddDoesNotShareSlices(t *testing.T) {
+	perms := []string{"env_allow('^A$')"}
+	spec := permissions.ActionSpec{
+		Match:       permissions.ActionMatch{Program: "x", Args: []string{"a"}},
+		Permissions: perms,
+	}
+	var c permissions.Config
+	c.AddAllow(spec)
+	c.AddDeny(spec)
+	c.AddAllowPermission("env_allow('^B$')")
+	spec.Permissions[0] = "changed"
+	spec.Match.Args[0] = "changed"
+	if perms[0] != "changed" || len(c.Allow[0].Permissions) != 2 || c.Allow[0].Permissions[0] != "env_allow('^A$')" ||
+		c.Allow[0].Match.Args[0] != "a" || c.Deny[0].Permissions[0] != "env_allow('^A$')" {
+		t.Errorf("config shares slices with its argument: %+v %+v", c.Allow, c.Deny)
+	}
+}
+
+func TestNilPolicyDenies(t *testing.T) {
+	var pol *permissions.Policy
+	dec, err := pol.CheckAction(t.Context(), []string{"ls"}, nil)
+	if err != nil || dec.Allowed() {
+		t.Errorf("nil policy: %v, %v", dec, err)
+	}
+}
+
+func TestNameOrMatchFallback(t *testing.T) {
+	for want, spec := range map[string]permissions.ActionSpec{
+		"n":   {Name: "n"},
+		"cmd": {Match: permissions.ActionMatch{Command: "cmd"}},
+		"prg": {Match: permissions.ActionMatch{Program: "prg"}},
+	} {
+		if got := spec.NameOrMatch(); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
 	}
 }

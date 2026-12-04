@@ -156,8 +156,8 @@ allow:
 		t.Fatal(err)
 	}
 	dec, err := pol.CheckAction(ctx, []string{"logger"}, nil)
-	if err != nil || !dec.Allowed {
-		t.Fatalf("%+v, %v", dec, err)
+	if err != nil || !dec.Allowed() {
+		t.Fatalf("%v, %v", dec, err)
 	}
 
 	for _, tc := range []struct {
@@ -172,9 +172,9 @@ allow:
 		{permissions.KindFileWrite, "/tmp/work/a/b.txt", true},
 		{permissions.KindFileWrite, "/tmp/work/locked/a.txt", false},
 	} {
-		d, err := dec.Check(ctx, permissions.FileRequest{Op: tc.op, Path: tc.path})
-		if err != nil || d.Allowed != tc.want {
-			t.Errorf("%s %q: got %v, want %v, err=%v", tc.op, tc.path, d.Allowed, tc.want, err)
+		allowed, _ := permitsFresh(t, pol, []string{"logger"}, permissions.FileRequest{Op: tc.op, Path: tc.path})
+		if allowed != tc.want {
+			t.Errorf("%s %q: got %v, want %v", tc.op, tc.path, allowed, tc.want)
 		}
 	}
 
@@ -192,8 +192,8 @@ func TestFileGlobToRegex(t *testing.T) {
 		glob string
 		want string
 	}{
-		{"/usr/lib/**", `^/usr/lib(/.*)?$`},
-		{"/**", `^/.*$`},
+		{"/usr/lib/**", `^/usr/lib(/[^/]*)*$`},
+		{"/**", `^(/[^/]*)+$`},
 		{"/var/log/*.log", `^/var/log/[^/]*\.log$`},
 		{"/tmp/file?.txt", `^/tmp/file[^/]\.txt$`},
 		{"/tmp/[^a-c]*.dat", `^/tmp/[^/a-c][^/]*\.dat$`},
@@ -273,8 +273,8 @@ allow:
 		t.Fatal(err)
 	}
 	dec, err := pol.CheckAction(ctx, []string{"worker"}, nil)
-	if err != nil || !dec.Allowed {
-		t.Fatalf("CheckAction failed: %+v, err=%v", dec, err)
+	if err != nil || !dec.Allowed() {
+		t.Fatalf("CheckAction failed: %v, err=%v", dec, err)
 	}
 
 	allows := permissions.AllowOf[*dummyRegexPerm](dec)
@@ -282,10 +282,10 @@ allow:
 	if len(allows) != 2 || len(denies) != 1 {
 		t.Fatalf("got %d allow and %d deny dummyRegexPerm, want 2 and 1", len(allows), len(denies))
 	}
-	if !slices.Equal(allows[0].patterns, []string{`^/var/log/[^/]*\.log$`, `^/usr/lib(/.*)?$`}) {
+	if !slices.Equal(allows[0].patterns, []string{`^/var/log/[^/]*\.log$`, `^/usr/lib(/[^/]*)*$`}) {
 		t.Errorf("read_glob translated to %v", allows[0].patterns)
 	}
-	if !slices.Equal(allows[1].patterns, []string{`^/tmp/work(/.*)?$`}) {
+	if !slices.Equal(allows[1].patterns, []string{`^/tmp/work(/[^/]*)*$`}) {
 		t.Errorf("write_glob translated to %v", allows[1].patterns)
 	}
 	if !slices.Equal(denies[0].patterns, []string{`^/var/log/secret[^/]*\.log$`}) {
@@ -303,9 +303,68 @@ allow:
 		{permissions.KindFileWrite, "/tmp/work/out.txt", true},
 		{permissions.KindFileWrite, "/var/log/app.log", false},
 	} {
-		d, err := dec.Check(ctx, permissions.FileRequest{Op: tc.op, Path: tc.path})
-		if err != nil || d.Allowed != tc.want {
-			t.Errorf("%s %q: got %v, want %v, err=%v", tc.op, tc.path, d.Allowed, tc.want, err)
+		allowed, _ := permitsFresh(t, pol, []string{"worker"}, permissions.FileRequest{Op: tc.op, Path: tc.path})
+		if allowed != tc.want {
+			t.Errorf("%s %q: got %v, want %v", tc.op, tc.path, allowed, tc.want)
 		}
+	}
+}
+
+// TestFileGlobMatchesAgreesWithRegex verifies that the regular expression a
+// glob is translated to agrees with the glob itself, including for paths that
+// a careless translation would treat differently, since a rule that denies a
+// tree must not be escaped by an odd file name.
+func TestFileGlobMatchesAgreesWithRegex(t *testing.T) {
+	paths := []string{
+		"/data", "/data/a", "/data/a/b", "/data/a\nb", "/data/a/b\nc", "/data/\n",
+		"/database", "/dat", "/", "/x", "/x\ny", "/data/ünï", "/data/a b",
+	}
+	for _, pattern := range []string{"/data/**", "/**", "/data/*", "/data/a?", "/data/a"} {
+		g, err := permissions.ParseFileGlob(pattern)
+		if err != nil {
+			continue
+		}
+		r, err := permissions.ParseFileRegex(g.Regex())
+		if err != nil {
+			t.Fatalf("%v: %v", pattern, err)
+		}
+		for _, p := range paths {
+			if g.Matches(p) != r.Matches(p) {
+				t.Errorf("%q: glob matches %q: %v, regex %q: %v", pattern, p, g.Matches(p), g.Regex(), r.Matches(p))
+			}
+		}
+	}
+}
+
+func TestFileGlobRejectsUncleanPaths(t *testing.T) {
+	for _, pattern := range []string{
+		"/", "/etc/", "/etc//hosts", "/etc/./hosts", "/etc/../hosts", "/etc/..", "/a/b/", "/a//**", "/a/../**",
+	} {
+		if _, err := permissions.ParseFileGlob(pattern); !errors.Is(err, permissions.ErrInvalidFileGlob) {
+			t.Errorf("%q: got %v, want ErrInvalidFileGlob", pattern, err)
+		}
+	}
+}
+
+// TestFileRegexAnchored verifies that a regular expression must match the
+// whole path, so that /tmp does not grant /var/tmpfoo or /home/x/tmp/y.
+func TestFileRegexAnchored(t *testing.T) {
+	r, err := permissions.ParseFileRegex(`/tmp`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]bool{
+		"/tmp": true, "/var/tmpfoo": false, "/home/x/tmp/y": false, "/tmp/x": false,
+	} {
+		if got := r.Matches(p); got != want {
+			t.Errorf("%q: got %v, want %v", p, got, want)
+		}
+	}
+	alt, err := permissions.ParseFileRegex(`/a|/b`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if alt.Matches("/a/x") || !alt.Matches("/b") {
+		t.Error("alternation must be anchored as a whole")
 	}
 }

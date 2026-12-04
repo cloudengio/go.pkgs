@@ -323,20 +323,16 @@ var defaultDenyRequests = []permissions.Request{
 // everything: nothing is permitted until a rule says so.
 func TestDefaultDeny(t *testing.T) {
 	ctx := context.Background()
-	var ps permissions.PermissionSet
 	for _, req := range defaultDenyRequests {
-		if dec, err := ps.Check(ctx, req); err != nil || dec.Allowed {
-			t.Errorf("empty PermissionSet: %+v: %+v, %v", req, dec, err)
+		if allowed, _, err := ((*permissions.Decision)(nil)).Permits(ctx, req); err != nil || allowed {
+			t.Errorf("nil Decision: %+v: %v, %v", req, allowed, err)
 		}
-		if dec, err := (permissions.Decision{}).Check(ctx, req); err != nil || dec.Allowed {
-			t.Errorf("zero Decision: %+v: %+v, %v", req, dec, err)
+		if allowed, _, err := (&permissions.Decision{}).Permits(ctx, req); err != nil || allowed {
+			t.Errorf("zero Decision: %+v: %v, %v", req, allowed, err)
 		}
 	}
-	if env, err := ps.FilterEnv(ctx, []string{"PATH=/bin", "HOME=/h"}); err != nil || len(env) != 0 {
-		t.Errorf("empty PermissionSet environment: %v, %v", env, err)
-	}
-	if dec, err := (&permissions.Policy{}).CheckAction(ctx, []string{"ls"}, nil); err != nil || dec.Allowed {
-		t.Errorf("zero Policy: %+v, %v", dec, err)
+	if dec, err := (&permissions.Policy{}).CheckAction(ctx, []string{"ls"}, []string{"PATH=/bin", "HOME=/h"}); err != nil || dec.Allowed() || len(dec.Env()) != 0 {
+		t.Errorf("zero Policy: %v, %v", dec, err)
 	}
 }
 
@@ -358,16 +354,16 @@ func TestDefaultDenyPolicy(t *testing.T) {
 			t.Fatal(err)
 		}
 		dec, err := pol.CheckAction(ctx, []string{"rm", "-rf", "/"}, []string{"PATH=/bin"})
-		if err != nil || dec.Allowed {
-			t.Errorf("%q: unlisted command allowed: %+v, %v", spec, dec, err)
+		if err != nil || dec.Allowed() {
+			t.Errorf("%q: unlisted command allowed: %v, %v", spec, dec, err)
 		}
 		dec, err = pol.CheckAction(ctx, []string{"ls"}, []string{"PATH=/bin"})
-		if err != nil || len(dec.Env) != 0 {
-			t.Errorf("%q: environment not empty: %+v, %v", spec, dec, err)
+		if err != nil || len(dec.Env()) != 0 {
+			t.Errorf("%q: environment not empty: %v, %v", spec, dec, err)
 		}
 		for _, req := range defaultDenyRequests {
-			if d, err := dec.Check(ctx, req); err != nil || d.Allowed {
-				t.Errorf("%q: %+v allowed: %+v, %v", spec, req, d, err)
+			if allowed, _, err := dec.Permits(ctx, req); err != nil || allowed {
+				t.Errorf("%q: %+v allowed: %v, %v", spec, req, allowed, err)
 			}
 		}
 	}
@@ -498,8 +494,8 @@ allow:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !dec.Allowed {
-		t.Fatalf("action not allowed: %v", dec.Reason)
+	if !dec.Allowed() {
+		t.Fatalf("action not allowed: %v", dec.Reason())
 	}
 
 	for _, tc := range []struct {
@@ -530,12 +526,9 @@ allow:
 		{"another port on the permitted host",
 			permissions.NetRequest{Network: "tcp", Host: "127.0.0.1", Port: 8081}, false},
 	} {
-		got, err := dec.Check(ctx, tc.req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got.Allowed != tc.want {
-			t.Errorf("%v: got %v, want %v", tc.name, got.Allowed, tc.want)
+		allowed, _ := permitsFresh(t, pol, []string{"build"}, tc.req)
+		if allowed != tc.want {
+			t.Errorf("%v: got %v, want %v", tc.name, allowed, tc.want)
 		}
 	}
 }
@@ -571,7 +564,7 @@ allow:
 	if got, want := len(withheld), 1; got != want {
 		t.Fatalf("withheld permissions: got %v, want %v", got, want)
 	}
-	if got, want := withheld[0].Patterns(), []string{`^/Users/me/\.ssh(/.*)?$`}; !slices.Equal(got, want) {
+	if got, want := withheld[0].Patterns(), []string{`^/Users/me/\.ssh(/[^/]*)*$`}; !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 
@@ -584,12 +577,9 @@ allow:
 		{"/Users/me/src/main.go", true},
 		{"/Users/me/.ssh/id_ed25519", false},
 	} {
-		got, err := dec.Check(ctx, permissions.FileRequest{Op: permissions.KindFileRead, Path: tc.path})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got.Allowed != tc.want {
-			t.Errorf("reading %v: got %v (%v), want %v", tc.path, got.Allowed, got.Reason, tc.want)
+		allowed, reason := permitsFresh(t, pol, []string{"build"}, permissions.FileRequest{Op: permissions.KindFileRead, Path: tc.path})
+		if allowed != tc.want {
+			t.Errorf("reading %v: got %v (%v), want %v", tc.path, allowed, reason, tc.want)
 		}
 	}
 }

@@ -88,7 +88,10 @@ be nested but not cyclic, and `use` cannot be negated.
 ### Functions
 
 Each function has a kind, which determines the requests it is asked about.
-Regular expression arguments are unanchored searches and must not be empty.
+Regular expression arguments to `action`, `env_allow` and `env_rm` are
+unanchored searches and must not be empty. The file `_regex` functions must
+match the whole of the cleaned path, so `read_regex('/tmp')` does not also
+permit `/var/tmpfoo`.
 
 | Function | Kind | Arguments | Meaning |
 |----------|------|-----------|---------|
@@ -97,11 +100,11 @@ Regular expression arguments are unanchored searches and must not be empty.
 | `env_rm` | env | regular expressions | Environment variable names that are always removed. It is a deny by default, so `!env_rm` allows rather than removes. |
 | `env_set` | env | `KEY=VALUE` | Variables set, or overridden, in the resulting environment. |
 | `env_file` | env | file names | Variables loaded from `.env` files, read once when the configuration is compiled. |
-| `read_glob` | file-read | absolute globs | Reading a single file (`/etc/hosts`), a directory tree (`/dir/**`), or a single-directory `filepath.Match` subset (`/var/log/*.log`). |
+| `read_glob` | file-read | absolute globs | Reading a single file (`/etc/hosts`), a directory tree (`/dir/**`), or a single-directory `path.Match` subset (`/var/log/*.log`). Globs are slash separated and must be clean paths: a trailing slash, `.` or `..` is an error. |
 | `read_regex` | file-read | regular expressions | Reading paths whose cleaned form matches a regular expression. |
-| `write_glob` | file-write | absolute globs | Creating, modifying or removing a single file, a directory tree (`/dir/**`), or a single-directory `filepath.Match` subset. |
+| `write_glob` | file-write | absolute globs | Creating, modifying or removing a single file, a directory tree (`/dir/**`), or a single-directory `path.Match` subset. |
 | `write_regex` | file-write | regular expressions | Creating, modifying or removing paths whose cleaned form matches a regular expression. |
-| `exec_glob` | file-exec | absolute globs | Executing a single file, anything in a directory tree (`/dir/**`), or a single-directory `filepath.Match` subset. |
+| `exec_glob` | file-exec | absolute globs | Executing a single file, anything in a directory tree (`/dir/**`), or a single-directory `path.Match` subset. |
 | `exec_regex` | file-exec | regular expressions | Executing paths whose cleaned form matches a regular expression. |
 | `signal` | signal | one target | Signalling processes, relative to the confined process: `none`, `any`, `self`, `process-group` or `others`, see below. |
 | `net_connect` | net-connect | `[network://]host:port` | Outbound connections. `network` is `tcp` or `udp` and defaults to both, `host` may be `*` and `port` may be `*`; IPv6 addresses are bracketed, as in `[::1]:443`. |
@@ -151,7 +154,10 @@ the following order:
    filtered environment.
 3. Otherwise the command is denied.
 
-The `Decision` can then be asked about further requests, such as `ActionRequest`,
-`FileRequest` or `NetRequest`, with `Decision.Check`: any matching deny
-permission denies the request, otherwise any matching allow permission permits
-it, and otherwise it is denied.
+Each method of a `Decision` can be called once only, in any order; a later call
+returns the zero value, or for `Permits` a denial, and `Expired` reports when
+`Argv`, `Env`, `Allow`, `Deny` or `Permits` has been used (`Allowed`, `Action`
+and `Reason` are informational). `KillSwitch` disables every `Decision` in the process, permanently.
+`Decision.Permits` answers one further request, such as an `ActionRequest`,
+`FileRequest` or `NetRequest`: any matching deny permission denies it, otherwise
+any matching allow permission permits it, and otherwise it is denied.
