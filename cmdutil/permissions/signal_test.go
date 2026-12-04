@@ -84,10 +84,6 @@ allow:
 			t.Errorf("%v: got %v, want %v", rel, allowed, want)
 		}
 	}
-	// With no signal permission, nothing may be signalled.
-	if allowed, _, _ := ((*permissions.Decision)(nil)).Permits(ctx, permissions.SignalRequest{Target: permissions.ToSelf}); allowed {
-		t.Error("signalling allowed by default")
-	}
 }
 
 func TestSignalUnsupported(t *testing.T) {

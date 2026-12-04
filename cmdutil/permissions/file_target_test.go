@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"cloudeng.io/cmdutil/permissions"
-	"cloudeng.io/cmdutil/registry"
 )
 
 func TestParseFileGlobAndMatches(t *testing.T) {
@@ -219,31 +218,36 @@ type dummyRegexPerm struct {
 
 func (p *dummyRegexPerm) Kind() string { return p.op }
 
-func (p *dummyRegexPerm) Match(_ context.Context, req permissions.Request) (bool, string, error) {
+func (p *dummyRegexPerm) Args(args ...string) error {
+	res := make([]*regexp.Regexp, len(args))
+	for i, pat := range args {
+		re, err := regexp.Compile(pat)
+		if err != nil {
+			return err
+		}
+		res[i] = re
+	}
+	p.patterns = slices.Clone(args)
+	p.re = res
+	return nil
+}
+
+func (p *dummyRegexPerm) matches(req any) bool {
 	r, ok := req.(permissions.FileRequest)
 	if !ok || r.Op != p.op {
-		return false, "", nil
+		return false
 	}
-	for i, re := range p.re {
+	for _, re := range p.re {
 		if re.MatchString(r.Path) {
-			return true, p.patterns[i], nil
+			return true
 		}
 	}
-	return false, "", nil
+	return false
 }
 
 func newDummyRegexFactory(op string) func(context.Context, ...any) (*dummyRegexPerm, error) {
-	return func(_ context.Context, args ...any) (*dummyRegexPerm, error) {
-		pats := registry.ConvertAnyArgs[string](args...)
-		res := make([]*regexp.Regexp, len(pats))
-		for i, p := range pats {
-			re, err := regexp.Compile(p)
-			if err != nil {
-				return nil, err
-			}
-			res[i] = re
-		}
-		return &dummyRegexPerm{op: op, patterns: pats, re: res}, nil
+	return func(_ context.Context, _ ...any) (*dummyRegexPerm, error) {
+		return &dummyRegexPerm{op: op}, nil
 	}
 }
 

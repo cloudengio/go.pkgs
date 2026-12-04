@@ -156,12 +156,11 @@ the following order:
    filtered environment.
 3. Otherwise the command is denied.
 
-The `Argv`, `Env`, `Allow`, `Deny` and `Permits` methods of a `Decision` can each
-be called once only, in any order; a later call returns the zero value, or for
-`Permits` a denial. `Allowed`, `Action`, `Reason` and `Expired` are
-informational and can be called repeatedly. `Expired` reports when the decision
-is denied or any of the once-only methods has been used. `KillSwitch` disables
-every `Decision` in the process, permanently.
-`Decision.Permits` answers one further request, such as an `ActionRequest`,
-`FileRequest` or `NetRequest`: any matching deny permission denies it, otherwise
-any matching allow permission permits it, and otherwise it is denied.
+The `Argv`, `Env`, `Allow` and `Deny` methods of a `Decision` can each be called
+once only, in any order; a later call returns the zero value. `Allowed`,
+`Action`, `Reason` and `Expired` are informational and can be called
+repeatedly. `Expired` reports when the decision is denied or any of the
+once-only methods has been used. `KillSwitch` disables every `Decision` in the
+process, permanently. `Allow` and `Deny` (or `AllowOf` and `DenyOf`) return the
+compiled `Permission` values for the caller to inspect or translate into sandbox
+rules.

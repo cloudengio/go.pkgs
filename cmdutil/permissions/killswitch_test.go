@@ -9,15 +9,12 @@ import (
 	"testing"
 )
 
-type ksPerm struct{}
-
-func (*ksPerm) Kind() string { return KindAction }
-func (*ksPerm) Match(_ context.Context, req Request) (bool, string, error) {
-	if _, ok := req.(ActionRequest); ok {
-		return true, "ok", nil
-	}
-	return false, "", nil
+type ksPerm struct {
+	args []string
 }
+
+func (*ksPerm) Kind() string                { return KindAction }
+func (p *ksPerm) Args(args ...string) error { p.args = args; return nil }
 
 func assertKilledDecision(t *testing.T, dec *Decision) {
 	t.Helper()
@@ -47,9 +44,6 @@ func assertKilledDecision(t *testing.T, dec *Decision) {
 	}
 	if got := AllowOf[*ksPerm](dec); got != nil {
 		t.Errorf("expected AllowOf == nil, got %v", got)
-	}
-	if ok, reason, err := dec.Permits(t.Context(), ActionRequest{Argv: []string{"echo"}}); err != nil || ok || reason != "permissions disabled by kill switch" {
-		t.Errorf("expected Permits denied after KillSwitch, got ok=%v reason=%q err=%v", ok, reason, err)
 	}
 }
 
@@ -89,12 +83,9 @@ allow:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !dec.Allowed() || dec.Action() != "ls-action" || len(dec.Allow()) == 0 || len(dec.Env()) == 0 {
-		t.Fatalf("expected allowed decision before KillSwitch, got allowed=%v action=%q allow=%d env=%v",
-			dec.Allowed(), dec.Action(), len(dec.Allow()), dec.Env())
-	}
-	if ok, _, err := dec.Permits(ctx, ActionRequest{Argv: []string{"echo"}}); err != nil || !ok {
-		t.Fatalf("expected action permitted before KillSwitch, got %v, %v", ok, err)
+	if !dec.Allowed() || dec.Action() != "ls-action" || len(dec.Env()) == 0 {
+		t.Fatalf("expected allowed decision before KillSwitch, got allowed=%v action=%q env=%v",
+			dec.Allowed(), dec.Action(), dec.Env())
 	}
 
 	KillSwitch()

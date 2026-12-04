@@ -22,8 +22,8 @@ func init() {
 }
 
 // KillSwitch permanently disables all permission grants for the remainder of the
-// process. Once called, Decision.Allowed returns false, Decision.Allow returns
-// nil, Decision.Env returns nil, and Decision.Permits denies all requests.
+// process. Once called, Decision.Allowed returns false, and Decision.Allow and
+// Decision.Env return nil.
 func KillSwitch() {
 	grantsEnabled.Store(false)
 }
@@ -38,43 +38,10 @@ type noCopy struct{}
 func (*noCopy) Lock()   {}
 func (*noCopy) Unlock() {}
 
-type ruleList []Permission
-
-func (rl ruleList) evaluate(ctx context.Context, req Request) (bool, string, error) {
-	kind := req.Kind()
-	for _, r := range rl {
-		if r.Kind() != kind {
-			continue
-		}
-		matched, reason, err := r.Match(ctx, req)
-		if err != nil {
-			return false, "", err
-		}
-		if matched {
-			return true, reason, nil
-		}
-	}
-	return false, "", nil
-}
-
 type permissionSet struct {
-	deny   ruleList
-	allow  ruleList
+	deny   []Permission
+	allow  []Permission
 	envOps []envOp
-}
-
-func evaluatePermissionRules(ctx context.Context, deny, allow ruleList, req Request) (bool, string, error) {
-	if matched, reason, err := deny.evaluate(ctx, req); err != nil {
-		return false, "", err
-	} else if matched {
-		return false, reason, nil
-	}
-	if matched, reason, err := allow.evaluate(ctx, req); err != nil {
-		return false, "", err
-	} else if matched {
-		return true, reason, nil
-	}
-	return false, "no matching allow rule", nil
 }
 
 // Bits recording which of the state-bearing methods of a Decision have been
@@ -84,17 +51,15 @@ const (
 	useEnv
 	useAllow
 	useDeny
-	usePermits
 )
 
 // Decision describes the outcome of Policy.CheckAction. It is opaque and
-// non-copyable. The methods essential to running an action (Argv, Env, Allow,
-// Deny and Permits) may each be called once only; later calls return the zero
-// value, or for Permits a denial. The other methods (Allowed, Action, Reason
-// and Expired) are informational and may be called any number of times.
-// This prevents a Decision from being used more than once, and so allows
-// KillSwitch to disable all future actions without concern for cached
-// decisions.
+// non-copyable. The methods essential to running an action (Argv, Env, Allow
+// and Deny) may each be called once only; later calls return the zero value.
+// The other methods (Allowed, Action, Reason and Expired) are informational and
+// may be called any number of times. This prevents a Decision from being used
+// more than once, and so allows KillSwitch to disable all future actions
+// without concern for cached decisions.
 //
 // A Decision is also disabled by KillSwitch, which is process-wide and cannot
 // be undone. Decisions created once it is active are already expired.
@@ -127,8 +92,8 @@ func (d *Decision) Allowed() bool {
 
 // Expired reports whether the state-bearing methods are no longer usable:
 // the Decision was denied, KillSwitch has been activated, or any of Argv, Env,
-// Allow, Deny or Permits has been called. Each of those methods remains
-// independently single-use. Expired does not use the Decision.
+// Allow or Deny has been called. Each of those methods remains independently
+// single-use. Expired does not use the Decision.
 func (d *Decision) Expired() bool {
 	if d == nil || !grantsEnabled.Load() {
 		return true
@@ -188,22 +153,6 @@ func (d *Decision) Deny() []Permission {
 		return nil
 	}
 	return slices.Clone(d.deny)
-}
-
-// Permits reports whether req is permitted by the deny and allow rules carried
-// on d, returning the matching reason. As it may be called once, it answers
-// for a single request.
-func (d *Decision) Permits(ctx context.Context, req Request) (bool, string, error) {
-	if !grantsEnabled.Load() {
-		return false, reasonKillSwitch, nil
-	}
-	if d == nil {
-		return false, "no matching allow rule", nil
-	}
-	if !d.take(usePermits) {
-		return false, "decision already used", nil
-	}
-	return evaluatePermissionRules(ctx, d.deny, d.allow, req)
 }
 
 const reasonKillSwitch = "permissions disabled by kill switch"
@@ -467,16 +416,15 @@ func (comp *compiler) compilePermission(ctx context.Context, expr parsedExpr, ra
 	if factory == nil {
 		return nil, false, fmt.Errorf("unknown permission function %q in %q", funcName, raw)
 	}
-	anyArgs := make([]any, len(funcArgs))
-	for i, a := range funcArgs {
-		anyArgs[i] = a
-	}
-	perm, err := factory(ctx, anyArgs...)
+	perm, err := factory(ctx)
 	if err != nil {
 		return nil, false, fmt.Errorf("%q: %w", raw, err)
 	}
 	if f, ok := essentialFunc(funcName); ok && perm.Kind() != f.Kind {
 		return nil, false, fmt.Errorf("%q: %s must report kind %q, not %q", raw, funcName, f.Kind, perm.Kind())
+	}
+	if err := perm.Args(funcArgs...); err != nil {
+		return nil, false, fmt.Errorf("%q: %w", raw, err)
 	}
 	return perm, expr.deny, nil
 }
@@ -547,7 +495,7 @@ func newDeniedDecision(action, reason string) *Decision {
 		action:  action,
 		reason:  reason,
 	}
-	dec.used.Store(useArgv | useEnv | useAllow | useDeny | usePermits)
+	dec.used.Store(useArgv | useEnv | useAllow | useDeny)
 	return dec
 }
 

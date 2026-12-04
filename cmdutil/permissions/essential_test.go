@@ -17,7 +17,25 @@ import (
 	"cloudeng.io/cmdutil/registry"
 )
 
-// filePerm is the smallest thing that can stand in for a platform's
+type testMatcher interface {
+	permissions.Permission
+	matches(req any) bool
+}
+
+func testAllows(dec *permissions.Decision, req any) bool {
+	for _, p := range dec.Deny() {
+		if m, ok := p.(testMatcher); ok && m.matches(req) {
+			return false
+		}
+	}
+	for _, p := range dec.Allow() {
+		if m, ok := p.(testMatcher); ok && m.matches(req) {
+			return true
+		}
+	}
+	return false
+}
+
 // filePerm stands in for a platform implementation's filesystem permission:
 // it records the kind it was registered under and matches paths against
 // compiled FileRegex rules.
@@ -31,17 +49,34 @@ func (p *filePerm) Kind() string { return p.op }
 
 func (p *filePerm) Patterns() []string { return slices.Clone(p.patterns) }
 
-func (p *filePerm) Match(_ context.Context, req permissions.Request) (bool, string, error) {
+func (p *filePerm) Args(args ...string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("file permission requires at least one regex argument")
+	}
+	regexes := make([]permissions.FileRegex, len(args))
+	for i, s := range args {
+		re, err := permissions.ParseFileRegex(s)
+		if err != nil {
+			return err
+		}
+		regexes[i] = re
+	}
+	p.patterns = slices.Clone(args)
+	p.regexes = regexes
+	return nil
+}
+
+func (p *filePerm) matches(req any) bool {
 	r, ok := req.(permissions.FileRequest)
 	if !ok || r.Op != p.op {
-		return false, "", nil
+		return false
 	}
-	for i, re := range p.regexes {
+	for _, re := range p.regexes {
 		if re.Matches(r.Path) {
-			return true, p.patterns[i], nil
+			return true
 		}
 	}
-	return false, "", nil
+	return false
 }
 
 // sigPerm stands in for a platform's signal permission.
@@ -51,12 +86,21 @@ type sigPerm struct {
 
 func (*sigPerm) Kind() string { return permissions.KindSignal }
 
-func (p *sigPerm) Match(_ context.Context, req permissions.Request) (bool, string, error) {
-	r, ok := req.(permissions.SignalRequest)
-	if !ok || !p.target.Matches(r) {
-		return false, "", nil
+func (p *sigPerm) Args(args ...string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("signal requires exactly one target")
 	}
-	return true, p.target.String(), nil
+	t, err := permissions.ParseSignalTarget(args[0])
+	if err != nil {
+		return err
+	}
+	p.target = t
+	return nil
+}
+
+func (p *sigPerm) matches(req any) bool {
+	r, ok := req.(permissions.SignalRequest)
+	return ok && p.target.Matches(r)
 }
 
 // netPerm stands in for a platform's outbound network permission. The targets
@@ -68,17 +112,30 @@ type netPerm struct {
 
 func (*netPerm) Kind() string { return permissions.KindNetConnect }
 
-func (p *netPerm) Match(_ context.Context, req permissions.Request) (bool, string, error) {
+func (p *netPerm) Args(args ...string) error {
+	targets := make([]permissions.NetTarget, len(args))
+	for i, s := range args {
+		t, err := permissions.ParseNetTarget(s)
+		if err != nil {
+			return err
+		}
+		targets[i] = t
+	}
+	p.targets = targets
+	return nil
+}
+
+func (p *netPerm) matches(req any) bool {
 	r, ok := req.(permissions.NetRequest)
 	if !ok {
-		return false, "", nil
+		return false
 	}
 	for _, t := range p.targets {
 		if t.Matches(r) {
-			return true, t.String(), nil
+			return true
 		}
 	}
-	return false, "", nil
+	return false
 }
 
 // actionPerm stands in for a platform implementation's action permission.
@@ -89,37 +146,47 @@ type actionPerm struct {
 
 func (*actionPerm) Kind() string { return permissions.KindAction }
 
-func (p *actionPerm) Match(_ context.Context, req permissions.Request) (bool, string, error) {
-	r, ok := req.(permissions.ActionRequest)
-	if !ok {
-		return false, "", nil
+func (p *actionPerm) Args(args ...string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("action requires at least one regex argument")
 	}
-	for i, re := range p.re {
-		if (r.Name != "" && re.MatchString(r.Name)) ||
-			(len(r.Argv) > 0 && re.MatchString(strings.Join(r.Argv, " "))) {
-			return true, p.patterns[i], nil
-		}
-	}
-	return false, "", nil
-}
-
-func newTestActionPerm(_ context.Context, args ...any) (*actionPerm, error) {
-	patterns := registry.ConvertAnyArgs[string](args...)
-	if len(patterns) == 0 {
-		return nil, fmt.Errorf("action requires at least one regex argument")
-	}
-	re := make([]*regexp.Regexp, len(patterns))
-	for i, s := range patterns {
+	re := make([]*regexp.Regexp, len(args))
+	for i, s := range args {
 		if s == "" {
-			return nil, fmt.Errorf("action: empty regex")
+			return fmt.Errorf("action: empty regex")
 		}
 		c, err := regexp.Compile(s)
 		if err != nil {
-			return nil, fmt.Errorf("action: %w", err)
+			return fmt.Errorf("action: %w", err)
 		}
 		re[i] = c
 	}
-	return &actionPerm{patterns: patterns, re: re}, nil
+	p.patterns = slices.Clone(args)
+	p.re = re
+	return nil
+}
+
+type actionRequest struct {
+	Name string
+	Argv []string
+}
+
+func (p *actionPerm) matches(req any) bool {
+	r, ok := req.(actionRequest)
+	if !ok {
+		return false
+	}
+	for _, re := range p.re {
+		if (r.Name != "" && re.MatchString(r.Name)) ||
+			(len(r.Argv) > 0 && re.MatchString(strings.Join(r.Argv, " "))) {
+			return true
+		}
+	}
+	return false
+}
+
+func newTestActionPerm(_ context.Context, _ ...any) (*actionPerm, error) {
+	return &actionPerm{}, nil
 }
 
 // testRegistry registers every essential function this package does not
@@ -133,49 +200,17 @@ func testRegistry() *permissions.Registry {
 		}
 		op := f.Kind
 		permissions.Register(reg, f.Name,
-			func(_ context.Context, args ...any) (*filePerm, error) {
-				patterns := registry.ConvertAnyArgs[string](args...)
-				if len(patterns) == 0 {
-					return nil, fmt.Errorf("%s requires at least one regex argument", f.Name)
-				}
-				regexes := make([]permissions.FileRegex, len(patterns))
-				for i, s := range patterns {
-					re, err := permissions.ParseFileRegex(s)
-					if err != nil {
-						return nil, err
-					}
-					regexes[i] = re
-				}
-				return &filePerm{
-					op:       op,
-					patterns: patterns,
-					regexes:  regexes,
-				}, nil
+			func(_ context.Context, _ ...any) (*filePerm, error) {
+				return &filePerm{op: op}, nil
 			})
 	}
 	permissions.Register(reg, permissions.FuncSignal,
-		func(_ context.Context, args ...any) (*sigPerm, error) {
-			a := registry.ConvertAnyArgs[string](args...)
-			if len(a) != 1 {
-				return nil, fmt.Errorf("signal requires exactly one target")
-			}
-			t, err := permissions.ParseSignalTarget(a[0])
-			if err != nil {
-				return nil, err
-			}
-			return &sigPerm{target: t}, nil
+		func(_ context.Context, _ ...any) (*sigPerm, error) {
+			return &sigPerm{}, nil
 		})
 	permissions.Register(reg, permissions.FuncNetConnect,
-		func(_ context.Context, args ...any) (*netPerm, error) {
-			p := &netPerm{}
-			for _, s := range registry.ConvertAnyArgs[string](args...) {
-				t, err := permissions.ParseNetTarget(s)
-				if err != nil {
-					return nil, err
-				}
-				p.targets = append(p.targets, t)
-			}
-			return p, nil
+		func(_ context.Context, _ ...any) (*netPerm, error) {
+			return &netPerm{}, nil
 		})
 	return reg
 }
@@ -356,28 +391,15 @@ func TestEssentialKindChecked(t *testing.T) {
 	}
 }
 
-var defaultDenyRequests = []permissions.Request{
-	permissions.ActionRequest{Argv: []string{"ls"}},
-	permissions.FileRequest{Op: permissions.KindFileRead, Path: "/etc/passwd"},
-	permissions.FileRequest{Op: permissions.KindFileWrite, Path: "/tmp/x"},
-	permissions.NetRequest{Host: "127.0.0.1", Port: 80},
-	permissions.SignalRequest{Target: permissions.ToSelf},
-}
-
 // TestDefaultDeny verifies that the initial state of every level is to deny
 // everything: nothing is permitted until a rule says so.
 func TestDefaultDeny(t *testing.T) {
 	ctx := context.Background()
-	for _, req := range defaultDenyRequests {
-		if allowed, _, err := ((*permissions.Decision)(nil)).Permits(ctx, req); err != nil || allowed {
-			t.Errorf("nil Decision: %+v: %v, %v", req, allowed, err)
-		}
-		if allowed, _, err := (&permissions.Decision{}).Permits(ctx, req); err != nil || allowed {
-			t.Errorf("zero Decision: %+v: %v, %v", req, allowed, err)
-		}
-	}
 	if dec, err := (&permissions.Policy{}).CheckAction(ctx, []string{"ls"}, []string{"PATH=/bin", "HOME=/h"}); err != nil || dec.Allowed() || len(dec.Env()) != 0 {
 		t.Errorf("zero Policy: %v, %v", dec, err)
+	}
+	if !((*permissions.Decision)(nil)).Expired() || ((*permissions.Decision)(nil)).Allowed() {
+		t.Error("nil Decision must be expired and not allowed")
 	}
 }
 
@@ -406,10 +428,8 @@ func TestDefaultDenyPolicy(t *testing.T) {
 		if err != nil || len(dec.Env()) != 0 {
 			t.Errorf("%q: environment not empty: %v, %v", spec, dec, err)
 		}
-		for _, req := range defaultDenyRequests {
-			if allowed, _, err := dec.Permits(ctx, req); err != nil || allowed {
-				t.Errorf("%q: %+v allowed: %v, %v", spec, req, allowed, err)
-			}
+		if len(dec.Allow()) != 0 || len(dec.Deny()) != 0 {
+			t.Errorf("%q: permissions not empty: %v", spec, dec)
 		}
 	}
 }
@@ -563,7 +583,7 @@ allow:
 
 	for _, tc := range []struct {
 		name string
-		req  permissions.Request
+		req  any
 		want bool
 	}{
 		{"a read inside the readable tree",

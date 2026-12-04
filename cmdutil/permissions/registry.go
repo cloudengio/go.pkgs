@@ -11,18 +11,13 @@ import (
 	"cloudeng.io/cmdutil/registry"
 )
 
-// Request represents a system interaction or environment check evaluated
-// against compiled permissions.
-type Request interface {
-	Kind() string
-}
-
 // Permission is a compiled permission rule created by a PermissionFactory
 // from a function expression in a Config. Polarity (allow vs. deny) is tracked
-// by the evaluator so implementations only report whether they match req.
+// by the evaluator. Args receives the string arguments from the config
+// expression.
 type Permission interface {
 	Kind() string
-	Match(ctx context.Context, req Request) (matched bool, reason string, err error)
+	Args(args ...string) error
 }
 
 // Registry maps permission function names (such as "read_glob" or "env_rm")

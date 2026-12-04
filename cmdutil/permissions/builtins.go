@@ -33,15 +33,6 @@ const (
 	FuncEnvFile   = "env_file"
 )
 
-// ActionRequest checks whether invoking Argv (or a named action) is permitted.
-type ActionRequest struct {
-	Name string
-	Argv []string
-}
-
-// Kind returns KindAction.
-func (ActionRequest) Kind() string { return KindAction }
-
 type envOp func(host, current map[string]string)
 
 func isEnvFunc(name string) bool {

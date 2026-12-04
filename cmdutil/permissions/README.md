@@ -297,9 +297,8 @@ functions governing them appear in EssentialFuncs.
 func KillSwitch()
 ```
 KillSwitch permanently disables all permission grants for the remainder of
-the process. Once called, Decision.Allowed returns false, Decision.Allow
-returns nil, Decision.Env returns nil, and Decision.Permits denies all
-requests.
+the process. Once called, Decision.Allowed returns false, and Decision.Allow
+and Decision.Env return nil.
 
 ### Func KillSwitchActive
 ```go
@@ -383,25 +382,6 @@ func (m *ActionMatch) UnmarshalYAML(value *yaml.Node) error
 ```
 UnmarshalYAML decodes either a scalar regex string or a structured {command
 | program, args} mapping.
-
-
-
-
-### Type ActionRequest
-```go
-type ActionRequest struct {
-	Name string
-	Argv []string
-}
-```
-ActionRequest checks whether invoking Argv (or a named action) is permitted.
-
-### Methods
-
-```go
-func (ActionRequest) Kind() string
-```
-Kind returns KindAction.
 
 
 
@@ -557,12 +537,12 @@ type Decision struct {
 }
 ```
 Decision describes the outcome of Policy.CheckAction. It is opaque and
-non-copyable. The methods essential to running an action (Argv, Env, Allow,
-Deny and Permits) may each be called once only; later calls return the zero
-value, or for Permits a denial. The other methods (Allowed, Action, Reason
-and Expired) are informational and may be called any number of times. This
-prevents a Decision from being used more than once, and so allows KillSwitch
-to disable all future actions without concern for cached decisions.
+non-copyable. The methods essential to running an action (Argv, Env, Allow
+and Deny) may each be called once only; later calls return the zero value.
+The other methods (Allowed, Action, Reason and Expired) are informational
+and may be called any number of times. This prevents a Decision from being
+used more than once, and so allows KillSwitch to disable all future actions
+without concern for cached decisions.
 
 A Decision is also disabled by KillSwitch, which is process-wide and cannot
 be undone. Decisions created once it is active are already expired.
@@ -613,17 +593,9 @@ Env returns a copy of the resolved environment for the command.
 func (d *Decision) Expired() bool
 ```
 Expired reports whether the state-bearing methods are no longer usable:
-the Decision was denied, KillSwitch has been activated, or any of Argv,
-Env, Allow, Deny or Permits has been called. Each of those methods remains
-independently single-use. Expired does not use the Decision.
-
-
-```go
-func (d *Decision) Permits(ctx context.Context, req Request) (bool, string, error)
-```
-Permits reports whether req is permitted by the deny and allow rules carried
-on d, returning the matching reason. As it may be called once, it answers
-for a single request.
+the Decision was denied, KillSwitch has been activated, or any of Argv, Env,
+Allow or Deny has been called. Each of those methods remains independently
+single-use. Expired does not use the Decision.
 
 
 ```go
@@ -941,12 +913,13 @@ granted.
 ```go
 type Permission interface {
 	Kind() string
-	Match(ctx context.Context, req Request) (matched bool, reason string, err error)
+	Args(args ...string) error
 }
 ```
-Permission is a compiled permission rule created by a PermissionFactory from
-a function expression in a Config. Polarity (allow vs. deny) is tracked by
-the evaluator so implementations only report whether they match req.
+Permission is a compiled permission rule created by a PermissionFactory
+from a function expression in a Config. Polarity (allow vs. deny) is
+tracked by the evaluator. Args receives the string arguments from the config
+expression.
 
 
 ### Type PermissionFactory
@@ -1026,16 +999,6 @@ declining:
     	permissions.UnsupportedFuncs(permissions.GroupNet))
 
 
-
-
-### Type Request
-```go
-type Request interface {
-	Kind() string
-}
-```
-Request represents a system interaction or environment check evaluated
-against compiled permissions.
 
 
 ### Type SignalRequest
@@ -1292,13 +1255,12 @@ the following order:
    filtered environment.
 3. Otherwise the command is denied.
 
-The `Argv`, `Env`, `Allow`, `Deny` and `Permits` methods of a `Decision` can each
-be called once only, in any order; a later call returns the zero value, or for
-`Permits` a denial. `Allowed`, `Action`, `Reason` and `Expired` are
-informational and can be called repeatedly. `Expired` reports when the decision
-is denied or any of the once-only methods has been used. `KillSwitch` disables
-every `Decision` in the process, permanently.
-`Decision.Permits` answers one further request, such as an `ActionRequest`,
-`FileRequest` or `NetRequest`: any matching deny permission denies it, otherwise
-any matching allow permission permits it, and otherwise it is denied.
+The `Argv`, `Env`, `Allow` and `Deny` methods of a `Decision` can each be called
+once only, in any order; a later call returns the zero value. `Allowed`,
+`Action`, `Reason` and `Expired` are informational and can be called
+repeatedly. `Expired` reports when the decision is denied or any of the
+once-only methods has been used. `KillSwitch` disables every `Decision` in the
+process, permanently. `Allow` and `Deny` (or `AllowOf` and `DenyOf`) return the
+compiled `Permission` values for the caller to inspect or translate into sandbox
+rules.
 
