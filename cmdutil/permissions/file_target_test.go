@@ -156,8 +156,8 @@ allow:
 		t.Fatal(err)
 	}
 	dec, err := pol.CheckAction(ctx, []string{"logger"}, nil)
-	if err != nil || !dec.Allowed {
-		t.Fatalf("%+v, %v", dec, err)
+	if err != nil || !dec.Allowed() {
+		t.Fatalf("%v, %v", dec, err)
 	}
 
 	for _, tc := range []struct {
@@ -172,9 +172,9 @@ allow:
 		{permissions.KindFileWrite, "/tmp/work/a/b.txt", true},
 		{permissions.KindFileWrite, "/tmp/work/locked/a.txt", false},
 	} {
-		d, err := dec.Check(ctx, permissions.FileRequest{Op: tc.op, Path: tc.path})
-		if err != nil || d.Allowed != tc.want {
-			t.Errorf("%s %q: got %v, want %v, err=%v", tc.op, tc.path, d.Allowed, tc.want, err)
+		allowed, _, err := dec.Permits(ctx, permissions.FileRequest{Op: tc.op, Path: tc.path})
+		if err != nil || allowed != tc.want {
+			t.Errorf("%s %q: got %v, want %v, err=%v", tc.op, tc.path, allowed, tc.want, err)
 		}
 	}
 
@@ -273,8 +273,8 @@ allow:
 		t.Fatal(err)
 	}
 	dec, err := pol.CheckAction(ctx, []string{"worker"}, nil)
-	if err != nil || !dec.Allowed {
-		t.Fatalf("CheckAction failed: %+v, err=%v", dec, err)
+	if err != nil || !dec.Allowed() {
+		t.Fatalf("CheckAction failed: %v, err=%v", dec, err)
 	}
 
 	allows := permissions.AllowOf[*dummyRegexPerm](dec)
@@ -303,9 +303,9 @@ allow:
 		{permissions.KindFileWrite, "/tmp/work/out.txt", true},
 		{permissions.KindFileWrite, "/var/log/app.log", false},
 	} {
-		d, err := dec.Check(ctx, permissions.FileRequest{Op: tc.op, Path: tc.path})
-		if err != nil || d.Allowed != tc.want {
-			t.Errorf("%s %q: got %v, want %v, err=%v", tc.op, tc.path, d.Allowed, tc.want, err)
+		allowed, _, err := dec.Permits(ctx, permissions.FileRequest{Op: tc.op, Path: tc.path})
+		if err != nil || allowed != tc.want {
+			t.Errorf("%s %q: got %v, want %v, err=%v", tc.op, tc.path, allowed, tc.want, err)
 		}
 	}
 }

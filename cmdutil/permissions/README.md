@@ -266,7 +266,7 @@ see VerifyEssentialFuncs.
 ## Functions
 ### Func AllowOf
 ```go
-func AllowOf[T any](d Decision) []T
+func AllowOf[T any](d *Decision) []T
 ```
 AllowOf returns all allow permissions on d matching type T.
 
@@ -279,7 +279,7 @@ Expr.
 
 ### Func DenyOf
 ```go
-func DenyOf[T any](d Decision) []T
+func DenyOf[T any](d *Decision) []T
 ```
 DenyOf returns all deny permissions on d matching type T.
 
@@ -304,6 +304,21 @@ func FileOps() []string
 ```
 FileOps returns the distinct kinds of filesystem access, in the order the
 functions governing them appear in EssentialFuncs.
+
+### Func KillSwitch
+```go
+func KillSwitch()
+```
+KillSwitch permanently disables all permission grants for the remainder of
+the process. Once called, Decision.Allowed returns false, Decision.Allow
+returns nil, Decision.Env returns nil, and Decision.Permits denies all
+requests.
+
+### Func KillSwitchActive
+```go
+func KillSwitchActive() bool
+```
+KillSwitchActive reports whether KillSwitch has been activated.
 
 ### Func Of
 ```go
@@ -577,23 +592,72 @@ WriteYAML encodes c as YAML to w.
 ### Type Decision
 ```go
 type Decision struct {
-	Allowed bool
-	Action  string       // matched action name, if any
-	Argv    []string     // requested command line
-	Env     []string     // resolved environment for Argv
-	Reason  string       // explanation or matched rule
-	Allow   []Permission // granted allow permissions for the matched action
-	Deny    []Permission // deny permissions for the matched action
+	// contains filtered or unexported fields
 }
 ```
-Decision describes the outcome of Policy.CheckAction or PermissionSet.Check.
+Decision describes the outcome of Policy.CheckAction. It is opaque and
+non-copyable; use its accessor methods to inspect the result. Allowed and
+Allow are each single-use per Decision.
 
 ### Methods
 
 ```go
-func (d Decision) Check(ctx context.Context, req Request) (Decision, error)
+func (d *Decision) Action() string
 ```
-Check evaluates req against the Allow and Deny permissions carried on d.
+Action returns the matched action name, if any.
+
+
+```go
+func (d *Decision) Allow() []Permission
+```
+Allow returns a copy of the granted allow permissions for the matched
+action. It may be called at most once per Decision; subsequent calls return
+nil.
+
+
+```go
+func (d *Decision) Allowed() bool
+```
+Allowed reports whether the requested action is permitted. It may be called
+at most once per Decision; subsequent calls return false.
+
+
+```go
+func (d *Decision) Argv() []string
+```
+Argv returns a copy of the requested command line.
+
+
+```go
+func (d *Decision) Deny() []Permission
+```
+Deny returns a copy of the deny permissions for the matched action.
+
+
+```go
+func (d *Decision) Env() []string
+```
+Env returns a copy of the resolved environment for the command.
+
+
+```go
+func (d *Decision) Expired() bool
+```
+Expired reports whether the Decision has been used via Allowed or Allow,
+or if KillSwitch has been activated.
+
+
+```go
+func (d *Decision) Permits(ctx context.Context, req Request) (bool, string, error)
+```
+Permits reports whether req is permitted by the deny and allow rules carried
+on d, returning the matching reason.
+
+
+```go
+func (d *Decision) Reason() string
+```
+Reason returns the explanation or matched rule for the decision.
 
 
 
@@ -1127,35 +1191,6 @@ type PermissionFactory = registry.New[Permission]
 PermissionFactory constructs a Permission from parsed string arguments.
 
 
-### Type PermissionSet
-```go
-type PermissionSet struct {
-	Deny  RuleList
-	Allow RuleList
-}
-```
-PermissionSet holds the compiled deny and allow rules for an action or named
-permission set.
-
-### Methods
-
-```go
-func (ps *PermissionSet) Check(ctx context.Context, req Request) (Decision, error)
-```
-Check evaluates req using the same Evaluate surface for Deny and then Allow:
-any Deny match denies the request; otherwise any Allow match permits it.
-
-
-```go
-func (ps *PermissionSet) FilterEnv(ctx context.Context, environ []string) ([]string, error)
-```
-FilterEnv filters environ ("KEY=VALUE") by evaluating each variable name
-against Deny then Allow for KindEnv, and then applying any EnvSetter rules
-(such as env_set) in order.
-
-
-
-
 ### Type Policy
 ```go
 type Policy struct {
@@ -1168,11 +1203,11 @@ and system-interaction permissions.
 ### Methods
 
 ```go
-func (p *Policy) CheckAction(ctx context.Context, argv, environ []string) (Decision, error)
+func (p *Policy) CheckAction(ctx context.Context, argv, environ []string) (*Decision, error)
 ```
 CheckAction evaluates argv against the policy's deny actions and then its
-allow actions, returning a Decision containing the requested Argv, filtered
-Env, and granted/denied Permission instances.
+allow actions, returning a Decision containing the requested argv, filtered
+environment, and granted/denied Permission instances.
 
 
 
@@ -1236,26 +1271,6 @@ type Request interface {
 ```
 Request represents a system interaction or environment check evaluated
 against compiled permissions.
-
-
-### Type RuleList
-```go
-type RuleList struct {
-	Rules []Permission
-}
-```
-RuleList holds compiled Permission instances evaluated uniformly for either
-a deny or an allow pass.
-
-### Methods
-
-```go
-func (rl RuleList) Evaluate(ctx context.Context, req Request) (bool, string, error)
-```
-Evaluate checks req against every rule matching req.Kind() in rl, returning
-true and the matching reason on the first match.
-
-
 
 
 ### Type SignalRequest
@@ -1508,7 +1523,7 @@ the following order:
 3. Otherwise the command is denied.
 
 The `Decision` can then be asked about further requests, such as `ActionRequest`,
-`FileRequest` or `NetRequest`, with `Decision.Check`: any matching deny
+`FileRequest` or `NetRequest`, with `Decision.Permits`: any matching deny
 permission denies the request, otherwise any matching allow permission permits
 it, and otherwise it is denied.
 

@@ -152,6 +152,6 @@ the following order:
 3. Otherwise the command is denied.
 
 The `Decision` can then be asked about further requests, such as `ActionRequest`,
-`FileRequest` or `NetRequest`, with `Decision.Check`: any matching deny
+`FileRequest` or `NetRequest`, with `Decision.Permits`: any matching deny
 permission denies the request, otherwise any matching allow permission permits
 it, and otherwise it is denied.

@@ -70,8 +70,8 @@ allow:
 		t.Fatal(err)
 	}
 	dec, err := pol.CheckAction(ctx, []string{"tool"}, nil)
-	if err != nil || !dec.Allowed {
-		t.Fatalf("%+v, %v", dec, err)
+	if err != nil || !dec.Allowed() {
+		t.Fatalf("%v, %v", dec, err)
 	}
 	// A deny takes precedence: group members are others, so only self remains.
 	for rel, want := range map[string]bool{
@@ -79,13 +79,13 @@ allow:
 		permissions.ToGroupMember: false,
 		permissions.ToOutsider:    false,
 	} {
-		d, err := dec.Check(ctx, permissions.SignalRequest{Target: rel})
-		if err != nil || d.Allowed != want {
-			t.Errorf("%v: got %v, want %v, err=%v", rel, d.Allowed, want, err)
+		allowed, _, err := dec.Permits(ctx, permissions.SignalRequest{Target: rel})
+		if err != nil || allowed != want {
+			t.Errorf("%v: got %v, want %v, err=%v", rel, allowed, want, err)
 		}
 	}
 	// With no signal permission, nothing may be signalled.
-	if d, _ := (permissions.Decision{}).Check(ctx, permissions.SignalRequest{Target: permissions.ToSelf}); d.Allowed {
+	if allowed, _, _ := ((*permissions.Decision)(nil)).Permits(ctx, permissions.SignalRequest{Target: permissions.ToSelf}); allowed {
 		t.Error("signalling allowed by default")
 	}
 }

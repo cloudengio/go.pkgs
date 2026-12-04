@@ -72,13 +72,13 @@ func Of[T any](perms []Permission) []T {
 }
 
 // AllowOf returns all allow permissions on d matching type T.
-func AllowOf[T any](d Decision) []T {
-	return Of[T](d.Allow)
+func AllowOf[T any](d *Decision) []T {
+	return Of[T](d.Allow())
 }
 
 // DenyOf returns all deny permissions on d matching type T.
-func DenyOf[T any](d Decision) []T {
-	return Of[T](d.Deny)
+func DenyOf[T any](d *Decision) []T {
+	return Of[T](d.Deny())
 }
 
 func lookupFactory(key string, regs []*Registry) PermissionFactory {

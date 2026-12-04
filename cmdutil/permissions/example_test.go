@@ -48,19 +48,19 @@ allow:
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println("allowed:", dec.Allowed, "action:", dec.Action, "env:", dec.Env)
+	fmt.Println("allowed:", dec.Allowed(), "action:", dec.Action(), "env:", dec.Env())
 
-	child, err := dec.Check(ctx, permissions.ActionRequest{Argv: []string{"git", "status"}})
+	gitAllowed, _, err := dec.Permits(ctx, permissions.ActionRequest{Argv: []string{"git", "status"}})
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println("git status allowed:", child.Allowed)
+	fmt.Println("git status allowed:", gitAllowed)
 
 	denied, err := pol.CheckAction(ctx, []string{"git", "push", "origin"}, hostEnv)
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println("git push allowed:", denied.Allowed, "reason:", denied.Reason)
+	fmt.Println("git push allowed:", denied.Allowed(), "reason:", denied.Reason())
 
 	// Output:
 	// allowed: true action: inspect env: [GOPATH=/go MODE=sandboxed PATH=/usr/bin]
@@ -152,7 +152,7 @@ func ExampleParseJSON() {
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println("env:", dec.Env)
+	fmt.Println("env:", dec.Env())
 
 	// Output:
 	// env: [ROOT=/workspace]
@@ -183,7 +183,7 @@ allow:
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println("env:", dec.Env)
+	fmt.Println("env:", dec.Env())
 
 	// Output:
 	// env: [WORKDIR=/tmp/work]
