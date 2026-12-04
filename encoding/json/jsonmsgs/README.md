@@ -277,17 +277,14 @@ that a surrogate pair is never divided between two fragments.
 ## Constants
 ### DefaultMaxFragmentedMessageSize
 ```go
-DefaultMaxFragmentedMessageSize = 16 * 1024 * 1024 // 16MB
-
-
+const DefaultMaxFragmentedMessageSize = 16 * 1024 * 1024 // 16MB
 ```
 DefaultMaxFragmentedMessageSize is the default maximum total size of a
 fragmented/reassembled message, in bytes (16MB).
 
 ### DefaultMaxNativeMessageSize
 ```go
-DefaultMaxNativeMessageSize = 1_000_000
-
+const DefaultMaxNativeMessageSize = 1_000_000
 ```
 DefaultMaxNativeMessageSize is the default maximum size of a single frame,
 in bytes: 1,000,000 bytes, which is below Chrome's and Firefox's limit of
@@ -298,8 +295,7 @@ each fragment, including its header and its escaped payload, when it is.
 
 ### DefaultMaxRetainedBuffer
 ```go
-DefaultMaxRetainedBuffer = 4 * 1024 * 1024
-
+const DefaultMaxRetainedBuffer = 4 * 1024 * 1024
 ```
 DefaultMaxRetainedBuffer is the default capacity, in bytes, above which a
 buffer is dropped rather than kept for reuse, see WithMaxRetainedBuffer,

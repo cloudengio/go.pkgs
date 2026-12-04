@@ -1,11 +1,11 @@
-cloudeng.io/algo v0.0.0-20261111225710-e0ef01d9df9b h1:gU80fABpXD4jhcp5gYW7NJpWtpqGh95AKSuIZmgxmjE=
-cloudeng.io/algo v0.0.0-20261111225710-e0ef01d9df9b/go.mod h1:N09rv/FG6DMPz5phIlsWmn8oEr9QM28pVGgqXJg8nxs=
+cloudeng.io/algo v0.0.0-20261202200107-dcb220c723da h1:TzzQEMCIZc5FRpegZ2/r27w2Do9qQGTWfSDLXf8pr1s=
+cloudeng.io/algo v0.0.0-20261202200107-dcb220c723da/go.mod h1:N09rv/FG6DMPz5phIlsWmn8oEr9QM28pVGgqXJg8nxs=
 cloudeng.io/errors v0.0.14-0.20260312171538-61fcde6ce278 h1:zvkZ9WBpBjerUAhl+SLCcQLar2mNdsA0kFc0Ku5NKVQ=
 cloudeng.io/errors v0.0.14-0.20260312171538-61fcde6ce278/go.mod h1:6TivTMjXopNNZ0eNsac9MfYij1WC6R0gJcsSIxcunIA=
 cloudeng.io/file v0.0.0-20261026191912-bcd1dece5d6c h1://V688VIwfROExuLtik+P5frVtj8zfRPL59zmyH3IK4=
 cloudeng.io/file v0.0.0-20261026191912-bcd1dece5d6c/go.mod h1:4Xrq0eoT7pw5kbtLeobg1NAvrRFFuoYoi32Svb0BXJs=
-cloudeng.io/os v0.0.0-20261111225710-e0ef01d9df9b h1:MWUseayV0tVH0aJ/7VPWnFN7cCgbZiQ4p6kGxdIf7Zg=
-cloudeng.io/os v0.0.0-20261111225710-e0ef01d9df9b/go.mod h1:baZ4zObxlIypOhCoaDuCtj+sAGwtvwFSmaFbsTFhWgI=
+cloudeng.io/os v0.0.0-20261202200107-dcb220c723da h1:nwLHHwYnmbQCxP07p5gp8Tf9Kv7NT1DgTSoldk6AZY8=
+cloudeng.io/os v0.0.0-20261202200107-dcb220c723da/go.mod h1:zWcJiC+IpdkQ7yiSk9d862e8lDBPF/l8kuOlldKjf7U=
 cloudeng.io/sync v0.0.12-0.20260804222138-e9281ed260ba h1:2+U9tNRu/+O1rHgv2mxRTU80lgUCJSxDFDswbKumBx8=
 cloudeng.io/sync v0.0.12-0.20260804222138-e9281ed260ba/go.mod h1:35kcugrX/RVGQjSfyLMciOCloX34nFfnkQsdks75Ao0=
 golang.org/x/sync v0.25.0 h1:dJnifr0nMV8/SBnBvdo4eSGGnrc3O4FFx6IqvtLcmRs=

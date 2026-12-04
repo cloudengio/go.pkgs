@@ -797,19 +797,20 @@ Month as a uint8
 ### Constants
 ### January, February, March, April, May, June, July, August, September, October, November, December
 ```go
-January Month = 1 + iota
-February
-March
-April
-May
-June
-July
-August
-September
-October
-November
-December
-
+const (
+	January Month = 1 + iota
+	February
+	March
+	April
+	May
+	June
+	July
+	August
+	September
+	October
+	November
+	December
+)
 ```
 
 

@@ -11,10 +11,11 @@ for matching content types against handlers for processing those types.
 ## Constants
 ### InvalidObjectEncoding, GOBObjectEncoding, JSONObjectEncoding
 ```go
-InvalidObjectEncoding ObjectEncoding = iota
-GOBObjectEncoding = iota
-JSONObjectEncoding
-
+const (
+	InvalidObjectEncoding ObjectEncoding = iota
+	GOBObjectEncoding                    = iota
+	JSONObjectEncoding
+)
 ```
 
 

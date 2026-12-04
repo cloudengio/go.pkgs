@@ -12,8 +12,7 @@ including an in-memory implementation of the keychain plugin protocol.
 ```go
 // SocketEnvVar is the environment variable that child processes can check
 // for the daemon socket path or address.
-SocketEnvVar = "KEYCHAIN_TEST_SOCKET"
-
+const SocketEnvVar = "KEYCHAIN_TEST_SOCKET"
 ```
 
 

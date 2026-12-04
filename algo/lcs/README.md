@@ -100,10 +100,11 @@ EditOp represents an edit operation.
 ### Constants
 ### Insert, Delete, Identical
 ```go
-Insert EditOp = iota
-Delete
-Identical
-
+const (
+	Insert EditOp = iota
+	Delete
+	Identical
+)
 ```
 Values for EditOP.
 

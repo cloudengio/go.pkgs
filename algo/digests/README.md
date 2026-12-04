@@ -11,11 +11,12 @@ provided for working with digests in both base64 and hex formats.
 ## Constants
 ### MD5, SHA1, SHA256, SHA512
 ```go
-MD5 = "md5"
-SHA1 = "sha1"
-SHA256 = "sha256"
-SHA512 = "sha512"
-
+const (
+	MD5    = "md5"
+	SHA1   = "sha1"
+	SHA256 = "sha256"
+	SHA512 = "sha512"
+)
 ```
 
 

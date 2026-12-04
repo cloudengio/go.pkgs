@@ -9,8 +9,7 @@ Package cicd provides support for working with CI environments.
 ## Constants
 ### LongRunningTestsEnv
 ```go
-LongRunningTestsEnv = "CLOUDENG_LONG_RUNNING_TESTS"
-
+const LongRunningTestsEnv = "CLOUDENG_LONG_RUNNING_TESTS"
 ```
 LongRunningTestsEnv, is used to control whether and which long running tests
 are to be run. No long running tests are run if this variable is not set.

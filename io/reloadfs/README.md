@@ -53,11 +53,12 @@ Action represents the action taken by the implementation of fs.FS.
 ### Constants
 ### ReloadedExisting, ReloadedNewFile, Reused, NewFilesNotAllowed
 ```go
-ReloadedExisting Action = iota
-ReloadedNewFile
-Reused
-NewFilesNotAllowed
-
+const (
+	ReloadedExisting Action = iota
+	ReloadedNewFile
+	Reused
+	NewFilesNotAllowed
+)
 ```
 The set of available actions.
 

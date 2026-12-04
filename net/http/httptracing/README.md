@@ -159,37 +159,40 @@ TraceHooks is a bitmask to control which httptrace hooks are enabled.
 ### Constants
 ### TraceGetConn, TraceGotConn, TracePutIdleConn, TraceGotFirstResponseByte, TraceGot100Continue, TraceGot1xxResponse, TraceDNSStart, TraceDNSDone, TraceConnectStart, TraceConnectDone, TraceTLSHandshakeStart, TraceTLSHandshakeDone, TraceWroteHeaderField, TraceWroteHeaders, TraceWait100Continue, TraceWroteRequest, TraceConnections, TraceDNS, TraceConnect, TraceTLS, TraceWrites, TraceResponses, TraceAll
 ```go
-TraceGetConn TraceHooks = 1 << iota
-TraceGotConn
-TracePutIdleConn
-TraceGotFirstResponseByte
-TraceGot100Continue
-TraceGot1xxResponse
-TraceDNSStart
-TraceDNSDone
-TraceConnectStart
-TraceConnectDone
-TraceTLSHandshakeStart
-TraceTLSHandshakeDone
-TraceWroteHeaderField
-TraceWroteHeaders
-TraceWait100Continue
-TraceWroteRequest
-// TraceConnections is a convenience group for connection related hooks.
-TraceConnections = TraceGetConn | TraceGotConn | TracePutIdleConn
-// TraceDNS is a convenience group for DNS hooks.
-TraceDNS = TraceDNSStart | TraceDNSDone
-// TraceConnect is a convenience group for TCP connection hooks.
-TraceConnect = TraceConnectStart | TraceConnectDone
-// TraceTLS is a convenience group for TLS handshake hooks.
-TraceTLS = TraceTLSHandshakeStart | TraceTLSHandshakeDone
-// TraceWrites is a convenience group for request writing hooks.
-TraceWrites = TraceWroteHeaderField | TraceWroteHeaders | TraceWait100Continue | TraceWroteRequest
-// TraceResponses is a convenience group for response related hooks.
-TraceResponses = TraceGotFirstResponseByte | TraceGot100Continue | TraceGot1xxResponse
-// TraceAll enables all available trace hooks.
-TraceAll TraceHooks = TraceConnections | TraceDNS | TraceConnect | TraceTLS | TraceWrites | TraceResponses
+const (
+	TraceGetConn TraceHooks = 1 << iota
+	TraceGotConn
+	TracePutIdleConn
+	TraceGotFirstResponseByte
+	TraceGot100Continue
+	TraceGot1xxResponse
+	TraceDNSStart
+	TraceDNSDone
+	TraceConnectStart
+	TraceConnectDone
+	TraceTLSHandshakeStart
+	TraceTLSHandshakeDone
+	TraceWroteHeaderField
+	TraceWroteHeaders
+	TraceWait100Continue
+	TraceWroteRequest
 
+	// TraceConnections is a convenience group for connection related hooks.
+	TraceConnections = TraceGetConn | TraceGotConn | TracePutIdleConn
+	// TraceDNS is a convenience group for DNS hooks.
+	TraceDNS = TraceDNSStart | TraceDNSDone
+	// TraceConnect is a convenience group for TCP connection hooks.
+	TraceConnect = TraceConnectStart | TraceConnectDone
+	// TraceTLS is a convenience group for TLS handshake hooks.
+	TraceTLS = TraceTLSHandshakeStart | TraceTLSHandshakeDone
+	// TraceWrites is a convenience group for request writing hooks.
+	TraceWrites = TraceWroteHeaderField | TraceWroteHeaders | TraceWait100Continue | TraceWroteRequest
+	// TraceResponses is a convenience group for response related hooks.
+	TraceResponses = TraceGotFirstResponseByte | TraceGot100Continue | TraceGot1xxResponse
+
+	// TraceAll enables all available trace hooks.
+	TraceAll TraceHooks = TraceConnections | TraceDNS | TraceConnect | TraceTLS | TraceWrites | TraceResponses
+)
 ```
 
 

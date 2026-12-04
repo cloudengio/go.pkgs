@@ -35,6 +35,13 @@ ExpandEnv recursively expands environment variables in the fields of the
 provided struct that have a 'yaml' tag. Embedded structs are also processed.
 The provided mapping is used to look up variable values.
 
+### Func ExpandMappingFromEnvFiles
+```go
+func ExpandMappingFromEnvFiles(filenames ...string) (func(string) string, error)
+```
+ExpandMappingFromEnvFiles reads the named .env files via cmdutil/envfile and
+returns a mapping function suitable for WithExpandMapping.
+
 ### Func ParseConfigFiles
 ```go
 func ParseConfigFiles(ctx context.Context, cfg any, filenames ...string) error
@@ -174,7 +181,7 @@ Option configures a Parser.
 func WithExpandMapping(fn func(string) string) Option
 ```
 WithExpandMapping expands ${VAR} and $VAR references in the spec using fn
-before parsing.
+before parsing. Multiple calls are chained in order.
 
 
 ```go

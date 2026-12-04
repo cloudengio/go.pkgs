@@ -10,10 +10,11 @@ implementations.
 ## Constants
 ### DefaultTTL, DefaultCleanupInterval, DefaultSingleFlight
 ```go
-DefaultTTL = 24 * time.Hour
-DefaultCleanupInterval = 1 * time.Hour
-DefaultSingleFlight = false
-
+const (
+	DefaultTTL             = 24 * time.Hour
+	DefaultCleanupInterval = 1 * time.Hour
+	DefaultSingleFlight    = false
+)
 ```
 
 

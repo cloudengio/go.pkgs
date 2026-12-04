@@ -22,14 +22,16 @@ version it has accepted.
 ## Constants
 ### RequestVersion1, RequestCurrentVersion
 ```go
-// RequestVersion1 is the initial version of the request format.
-RequestVersion1 int32 = 1
-// RequestCurrentVersion is the version of the request format used by
-// requests created by this package. A plugin built against this package
-// must accept requests at this version or lower and reject requests with
-// a higher version, see Request.CheckVersion.
-RequestCurrentVersion = RequestVersion1
+const (
+	// RequestVersion1 is the initial version of the request format.
+	RequestVersion1 int32 = 1
 
+	// RequestCurrentVersion is the version of the request format used by
+	// requests created by this package. A plugin built against this package
+	// must accept requests at this version or lower and reject requests with
+	// a higher version, see Request.CheckVersion.
+	RequestCurrentVersion = RequestVersion1
+)
 ```
 
 

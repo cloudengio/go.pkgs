@@ -8,6 +8,6 @@ require (
 	golang.org/x/sys v0.50.0
 )
 
-require cloudeng.io/algo v0.0.0-20261111225710-e0ef01d9df9b
+require cloudeng.io/algo v0.0.0-20261202200107-dcb220c723da
 
 replace cloudeng.io/errors => ../errors

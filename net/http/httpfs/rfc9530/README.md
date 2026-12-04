@@ -12,8 +12,7 @@ a format that allows multiple algorithms to be specified.
 ## Constants
 ### ReprDigestHeader
 ```go
-ReprDigestHeader = "Repr-Digest"
-
+const ReprDigestHeader = "Repr-Digest"
 ```
 
 
