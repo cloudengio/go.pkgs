@@ -593,9 +593,9 @@ allow:
 func TestCompileRejectsIneffectiveConfig(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct{ name, spec, msg string }{
-		{"empty regex", "allow:\n  - match: ls\n    permissions: [\"env_allow('')\"]\n", "empty regex"},
-		{"negated env_set", "allow:\n  - match: ls\n    permissions: [\"!env_set('A=1')\"]\n", "cannot negate"},
-		{"deny permissions", "deny:\n  - match: rm\n    permissions: [\"env_allow('X')\"]\n", "deny actions cannot have permissions"},
+		{"empty regex", "allow:\n  - match: ls\n    permissions: [\"env_allow('')\"]\n", "action[0] (ls): \"env_allow('')\": env_allow: empty regex"},
+		{"negated env_set", "allow:\n  - match: ls\n    permissions: [\"!env_set('A=1')\"]\n", "action[0] (ls): cannot negate"},
+		{"deny permissions", "deny:\n  - match: rm\n    permissions: [\"env_allow('X')\"]\n", "action[0] (rm): deny actions cannot have permissions"},
 	} {
 		cfg, err := permissions.ParseYAML([]byte(tc.spec))
 		if err != nil {
@@ -739,5 +739,72 @@ func TestDecisionSingleUseAllowFirst(t *testing.T) {
 	}
 	if !dec.Allowed() || dec.Allowed() {
 		t.Fatal("Allowed() must succeed once and return false on second call")
+	}
+}
+
+func TestActionMatchRawAndNameOrMatch(t *testing.T) {
+	yamlCfg, err := permissions.ParseYAML([]byte(`
+allow:
+  - name: named-cmd
+    match: '^echo\b'
+  - match: '^ls\b'
+  - match: {program: '^git$', args: ['status']}
+  - match:
+      program: '^cat$'
+      args: []
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantYAML := []struct {
+		raw         string
+		nameOrMatch string
+	}{
+		{`^echo\b`, "named-cmd"},
+		{`^ls\b`, `^ls\b`},
+		{`{program: '^git$', args: ['status']}`, `{program: '^git$', args: ['status']}`},
+		{"program: '^cat$'\nargs: []", "program: '^cat$'\nargs: []"},
+	}
+	for i, w := range wantYAML {
+		got := yamlCfg.Allow[i]
+		if got.Match.Raw != w.raw {
+			t.Errorf("yaml[%d].Match.Raw = %q, want %q", i, got.Match.Raw, w.raw)
+		}
+		if got.NameOrMatch() != w.nameOrMatch {
+			t.Errorf("yaml[%d].NameOrMatch() = %q, want %q", i, got.NameOrMatch(), w.nameOrMatch)
+		}
+	}
+
+	cloned := yamlCfg.Clone()
+	if cloned.Allow[1].NameOrMatch() != `^ls\b` {
+		t.Errorf("cloned NameOrMatch() = %q, want %q", cloned.Allow[1].NameOrMatch(), `^ls\b`)
+	}
+
+	jsonCfg, err := permissions.ParseJSON([]byte(`{
+  "allow": [
+    {"name": "named-cmd", "match": "^echo\\b"},
+    {"match": "^ls\\b"},
+    {"match": {"program": "^git$", "args": ["status"]}}
+  ]
+}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantJSON := []struct {
+		raw         string
+		nameOrMatch string
+	}{
+		{`^echo\b`, "named-cmd"},
+		{`^ls\b`, `^ls\b`},
+		{`{"program":"^git$","args":["status"]}`, `{"program":"^git$","args":["status"]}`},
+	}
+	for i, w := range wantJSON {
+		got := jsonCfg.Allow[i]
+		if got.Match.Raw != w.raw {
+			t.Errorf("json[%d].Match.Raw = %q, want %q", i, got.Match.Raw, w.raw)
+		}
+		if got.NameOrMatch() != w.nameOrMatch {
+			t.Errorf("json[%d].NameOrMatch() = %q, want %q", i, got.NameOrMatch(), w.nameOrMatch)
+		}
 	}
 }

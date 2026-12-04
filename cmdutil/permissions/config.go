@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"cloudeng.io/cmdutil/cmdjson"
 	"cloudeng.io/cmdutil/cmdyaml"
@@ -36,16 +37,27 @@ type ActionSpec struct {
 	Permissions []string    `yaml:"permissions,omitempty" json:"permissions,omitempty"`
 }
 
+// NameOrMatch returns s.Name if non-empty, or s.Match.Raw for anonymous
+// actions.
+func (s ActionSpec) NameOrMatch() string {
+	if s.Name != "" {
+		return s.Name
+	}
+	return s.Match.Raw
+}
+
 // ActionMatch specifies how a command line (argv) is matched, either via a
 // single regular expression against the joined command line (Command), or via
 // per-token regular expressions for Program and Args. Command is an unanchored
 // search, so should use ^ and $ as needed, whereas Program and each of Args
 // must match the whole of their token. If Args is specified the number of
-// arguments must match exactly.
+// arguments must match exactly. Raw holds the original match text from the
+// configuration when unmarshaled from YAML or JSON.
 type ActionMatch struct {
 	Command string   `yaml:"command,omitempty" json:"command,omitempty"`
 	Program string   `yaml:"program,omitempty" json:"program,omitempty"`
 	Args    []string `yaml:"args,omitempty" json:"args,omitempty"`
+	Raw     string   `yaml:"-" json:"-"`
 }
 
 type actionMatchStruct struct {
@@ -79,7 +91,7 @@ func (m *ActionMatch) UnmarshalYAML(value *yaml.Node) error {
 		if err := value.Decode(&s); err != nil {
 			return err
 		}
-		*m = ActionMatch{Command: s}
+		*m = ActionMatch{Command: s, Raw: s}
 		return nil
 	}
 	if value.Kind != yaml.MappingNode {
@@ -97,7 +109,11 @@ func (m *ActionMatch) UnmarshalYAML(value *yaml.Node) error {
 	if err := value.Decode(&raw); err != nil {
 		return err
 	}
-	*m = raw.toMatch()
+	match := raw.toMatch()
+	if b, err := yaml.Marshal(value); err == nil {
+		match.Raw = strings.TrimSpace(string(b))
+	}
+	*m = match
 	return nil
 }
 
@@ -122,7 +138,7 @@ func (m *ActionMatch) UnmarshalJSON(data []byte) error {
 		if err := json.Unmarshal(trimmed, &s); err != nil {
 			return err
 		}
-		*m = ActionMatch{Command: s}
+		*m = ActionMatch{Command: s, Raw: s}
 		return nil
 	}
 	var raw actionMatchStruct
@@ -131,7 +147,14 @@ func (m *ActionMatch) UnmarshalJSON(data []byte) error {
 	if err := dec.Decode(&raw); err != nil {
 		return err
 	}
-	*m = raw.toMatch()
+	match := raw.toMatch()
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, trimmed); err == nil {
+		match.Raw = compact.String()
+	} else {
+		match.Raw = string(trimmed)
+	}
+	*m = match
 	return nil
 }
 

@@ -356,6 +356,7 @@ type ActionMatch struct {
 	Command string   `yaml:"command,omitempty" json:"command,omitempty"`
 	Program string   `yaml:"program,omitempty" json:"program,omitempty"`
 	Args    []string `yaml:"args,omitempty" json:"args,omitempty"`
+	Raw     string   `yaml:"-" json:"-"`
 }
 ```
 ActionMatch specifies how a command line (argv) is matched, either via
@@ -363,7 +364,8 @@ a single regular expression against the joined command line (Command),
 or via per-token regular expressions for Program and Args. Command is an
 unanchored search, so should use ^ and $ as needed, whereas Program and each
 of Args must match the whole of their token. If Args is specified the number
-of arguments must match exactly.
+of arguments must match exactly. Raw holds the original match text from the
+configuration when unmarshaled from YAML or JSON.
 
 ### Methods
 
@@ -466,6 +468,16 @@ type ActionSpec struct {
 ActionSpec defines a single action matcher and its associated permissions.
 Name is optional and only required when another action references this
 action by name or for diagnostics.
+
+### Methods
+
+```go
+func (s ActionSpec) NameOrMatch() string
+```
+NameOrMatch returns s.Name if non-empty, or s.Match.Raw for anonymous
+actions.
+
+
 
 
 ### Type Config

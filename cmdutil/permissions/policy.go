@@ -357,17 +357,17 @@ func (comp *compiler) compileActions(ctx context.Context, specs []ActionSpec, wi
 			seenNames[spec.Name] = true
 		}
 		if !withPerms && len(spec.Permissions) > 0 {
-			return nil, fmt.Errorf("action[%d] (%s): deny actions cannot have permissions", i, spec.Name)
+			return nil, fmt.Errorf("action[%d] (%s): deny actions cannot have permissions", i, spec.NameOrMatch())
 		}
 		matcher, err := compileActionMatch(spec.Match)
 		if err != nil {
-			return nil, fmt.Errorf("action[%d] (%s): %w", i, spec.Name, err)
+			return nil, fmt.Errorf("action[%d] (%s): %w", i, spec.NameOrMatch(), err)
 		}
 		var perms *permissionSet
 		if withPerms {
 			perms, err = comp.compileList(ctx, spec.Permissions)
 			if err != nil {
-				return nil, fmt.Errorf("action[%d] (%s): %w", i, spec.Name, err)
+				return nil, fmt.Errorf("action[%d] (%s): %w", i, spec.NameOrMatch(), err)
 			}
 		}
 		out = append(out, compiledAction{
