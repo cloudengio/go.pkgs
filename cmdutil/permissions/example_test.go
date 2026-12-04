@@ -19,6 +19,7 @@ func ExamplePolicy_CheckAction() {
 	const spec = `
 permissions:
   go-env:
+    - env_new()
     - env_allow('^PATH$', '^GOPATH$')
     - env_rm('^AWS_.*$')
 
@@ -49,12 +50,6 @@ allow:
 	}
 	fmt.Println("allowed:", dec.Allowed(), "action:", dec.Action(), "env:", dec.Env())
 
-	gopathAllowed, _, err := dec.Permits(ctx, permissions.EnvRequest{Name: "GOPATH"})
-	if err != nil {
-		panic(err)
-	}
-	fmt.Println("GOPATH allowed:", gopathAllowed)
-
 	denied, err := pol.CheckAction(ctx, []string{"git", "push", "origin"}, hostEnv)
 	if err != nil {
 		panic(err)
@@ -63,7 +58,6 @@ allow:
 
 	// Output:
 	// allowed: true action: inspect env: [GOPATH=/go MODE=sandboxed PATH=/usr/bin]
-	// GOPATH allowed: true
 	// git push allowed: false reason: denied by action "no-push"
 }
 
@@ -98,6 +92,7 @@ func ExampleRegister() {
 allow:
   - match: '^fetch\b'
     permissions:
+      - env_new()
       - env_allow('^PATH$')
       - net('^api\.github\.com$')
       - '!net("^169\\.254\\.")'

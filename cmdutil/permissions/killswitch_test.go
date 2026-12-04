@@ -5,8 +5,19 @@
 package permissions
 
 import (
+	"context"
 	"testing"
 )
+
+type ksPerm struct{}
+
+func (*ksPerm) Kind() string { return KindAction }
+func (*ksPerm) Match(_ context.Context, req Request) (bool, string, error) {
+	if _, ok := req.(ActionRequest); ok {
+		return true, "ok", nil
+	}
+	return false, "", nil
+}
 
 func assertKilledDecision(t *testing.T, dec *Decision) {
 	t.Helper()
@@ -34,10 +45,10 @@ func assertKilledDecision(t *testing.T, dec *Decision) {
 	if got := dec.Reason(); got != "permissions disabled by kill switch" {
 		t.Errorf("expected kill switch reason, got %q", got)
 	}
-	if got := AllowOf[*EnvAllowPermission](dec); got != nil {
+	if got := AllowOf[*ksPerm](dec); got != nil {
 		t.Errorf("expected AllowOf == nil, got %v", got)
 	}
-	if ok, reason, err := dec.Permits(t.Context(), EnvRequest{Name: "PATH"}); err != nil || ok || reason != "permissions disabled by kill switch" {
+	if ok, reason, err := dec.Permits(t.Context(), ActionRequest{Argv: []string{"echo"}}); err != nil || ok || reason != "permissions disabled by kill switch" {
 		t.Errorf("expected Permits denied after KillSwitch, got ok=%v reason=%q err=%v", ok, reason, err)
 	}
 }
@@ -53,13 +64,19 @@ allow:
   - name: ls-action
     match: '^ls$'
     permissions:
+      - env_new()
       - env_allow('^PATH$')
       - env_set('FOO=bar')
+      - ks_allow()
 `))
 	if err != nil {
 		t.Fatal(err)
 	}
-	pol, err := cfg.Compile(ctx, DefaultRegistry(), UnsupportedFuncs())
+	reg := &Registry{}
+	Register(reg, "ks_allow", func(context.Context, ...any) (*ksPerm, error) {
+		return &ksPerm{}, nil
+	})
+	pol, err := cfg.Compile(ctx, reg, UnsupportedFuncs())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,8 +93,8 @@ allow:
 		t.Fatalf("expected allowed decision before KillSwitch, got allowed=%v action=%q allow=%d env=%v",
 			dec.Allowed(), dec.Action(), len(dec.Allow()), dec.Env())
 	}
-	if ok, _, err := dec.Permits(ctx, EnvRequest{Name: "PATH"}); err != nil || !ok {
-		t.Fatalf("expected env permitted before KillSwitch, got %v, %v", ok, err)
+	if ok, _, err := dec.Permits(ctx, ActionRequest{Argv: []string{"echo"}}); err != nil || !ok {
+		t.Fatalf("expected action permitted before KillSwitch, got %v, %v", ok, err)
 	}
 
 	KillSwitch()

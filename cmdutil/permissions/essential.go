@@ -29,15 +29,9 @@ var (
 // declines as a whole: an implementation that enforced read_regex but not
 // write_regex would accept configurations whose writes it was never going to
 // confine.
-//
-// GroupEnv is implemented by this package, and is listed among the essentials
-// so that a program which compiles a configuration without DefaultRegistry is
-// told so rather than reporting the standard functions as unknown.
 const (
 	// GroupAction is the function by which one action invokes another.
 	GroupAction = "action"
-	// GroupEnv is the functions governing an action's environment.
-	GroupEnv = "env"
 	// GroupFile is the functions governing filesystem access.
 	GroupFile = "file"
 	// GroupNet is the functions governing outbound network access.
@@ -61,9 +55,6 @@ type EssentialFunc struct {
 	// Builtin reports whether this package provides the function itself, via
 	// DefaultRegistry, rather than leaving it to a platform implementation.
 	Builtin bool
-	// Reserved reports whether this function is reserved by this package and
-	// cannot be overridden by an external registry.
-	Reserved bool
 	// Regex reports whether each argument is a regular expression (parsed via
 	// ParseFileRegex).
 	Regex bool
@@ -99,11 +90,6 @@ type EssentialFunc struct {
 var EssentialFuncs = []EssentialFunc{
 	{Name: FuncAction, Kind: KindAction, Group: GroupAction},
 
-	{Name: FuncEnvAllow, Kind: KindEnv, Group: GroupEnv, Builtin: true, Reserved: true},
-	{Name: FuncEnvRemove, Kind: KindEnv, Group: GroupEnv, Builtin: true, Reserved: true},
-	{Name: FuncEnvSet, Kind: KindEnv, Group: GroupEnv, Builtin: true, Reserved: true},
-	{Name: FuncEnvFile, Kind: KindEnv, Group: GroupEnv, Builtin: true},
-
 	{Name: FuncReadRegex, Kind: KindFileRead, Group: GroupFile, Regex: true},
 	{Name: FuncWriteRegex, Kind: KindFileWrite, Group: GroupFile, Regex: true},
 	{Name: FuncExecRegex, Kind: KindFileExec, Group: GroupFile, Regex: true},
@@ -123,21 +109,11 @@ func essentialFunc(name string) (EssentialFunc, bool) {
 	return EssentialFunc{}, false
 }
 
-// ReservedFuncs returns the subset of EssentialFuncs that are reserved by
-// this package and cannot be overridden by external registries.
-func ReservedFuncs() []EssentialFunc {
-	var out []EssentialFunc
-	for _, f := range EssentialFuncs {
-		if f.Reserved {
-			out = append(out, f)
-		}
-	}
-	return out
-}
-
+// isReserved reports whether name is a built-in directive or environment
+// function handled directly by Config.Compile that cannot be registered or
+// overridden via a Registry.
 func isReserved(name string) bool {
-	f, ok := essentialFunc(name)
-	return ok && f.Reserved
+	return name == "use" || isEnvFunc(name)
 }
 
 // EssentialGroups returns the groups of EssentialFuncs, in the order they

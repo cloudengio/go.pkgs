@@ -10,38 +10,27 @@ and evaluating system-interaction permissions against one or more
 cmdutil/registry instances.
 
 ## Constants
-### KindAction, KindEnv
-```go
-const (
-	// KindAction is the Request/Permission kind for child action invocations.
-	KindAction = "action"
-	// KindEnv is the Request/Permission kind for environment variables.
-	KindEnv = "env"
-)
-```
-
-### FuncAction, FuncEnvAllow, FuncEnvRemove, FuncEnvSet, FuncEnvFile
+### FuncAction, FuncEnvNew, FuncEnvAllow, FuncEnvRemove, FuncEnvSet, FuncEnvFile
 ```go
 const (
 	FuncAction    = "action"
+	FuncEnvNew    = "env_new"
 	FuncEnvAllow  = "env_allow"
 	FuncEnvRemove = "env_rm"
 	FuncEnvSet    = "env_set"
 	FuncEnvFile   = "env_file"
 )
 ```
-The canonical names of the essential action and environment permission
-functions. FuncEnv* are implemented by this package and provided by
-DefaultRegistry; FuncAction is part of the essential vocabulary implemented
-externally. See EssentialFuncs.
+The canonical names of the essential action permission function and the
+built-in environment functions. FuncAction is part of the essential
+vocabulary implemented externally; the FuncEnv* functions are handled
+directly by Config.Compile and Policy.CheckAction.
 
-### GroupAction, GroupEnv, GroupFile, GroupNet, GroupSignal
+### GroupAction, GroupFile, GroupNet, GroupSignal
 ```go
 const (
 	// GroupAction is the function by which one action invokes another.
 	GroupAction = "action"
-	// GroupEnv is the functions governing an action's environment.
-	GroupEnv = "env"
 	// GroupFile is the functions governing filesystem access.
 	GroupFile = "file"
 	// GroupNet is the functions governing outbound network access.
@@ -55,10 +44,6 @@ a command's access to the system, and is the unit a program implements or
 declines as a whole: an implementation that enforced read_regex but not
 write_regex would accept configurations whose writes it was never going to
 confine.
-
-GroupEnv is implemented by this package, and is listed among the essentials
-so that a program which compiles a configuration without DefaultRegistry is
-told so rather than reporting the standard functions as unknown.
 
 ### KindFileRead, KindFileWrite, KindFileExec
 ```go
@@ -151,6 +136,12 @@ vocabulary: a platform implementation must register it, or refuse it with
 UnsupportedFuncs, so that a configuration is never accepted and its signal
 rules ignored. See EssentialFuncs.
 
+### KindAction
+```go
+// KindAction is the Request/Permission kind for child action invocations.
+const KindAction = "action"
+```
+
 ### KindNetConnect
 ```go
 const KindNetConnect = "net-connect"
@@ -215,11 +206,6 @@ cannot parse.
 ```go
 EssentialFuncs = []EssentialFunc{
 	{Name: FuncAction, Kind: KindAction, Group: GroupAction},
-
-	{Name: FuncEnvAllow, Kind: KindEnv, Group: GroupEnv, Builtin: true, Reserved: true},
-	{Name: FuncEnvRemove, Kind: KindEnv, Group: GroupEnv, Builtin: true, Reserved: true},
-	{Name: FuncEnvSet, Kind: KindEnv, Group: GroupEnv, Builtin: true, Reserved: true},
-	{Name: FuncEnvFile, Kind: KindEnv, Group: GroupEnv, Builtin: true},
 
 	{Name: FuncReadRegex, Kind: KindFileRead, Group: GroupFile, Regex: true},
 	{Name: FuncWriteRegex, Kind: KindFileWrite, Group: GroupFile, Regex: true},
@@ -333,7 +319,7 @@ func Register[T Permission](r *Registry, key string, factory registry.New[T])
 ```
 Register adapts a factory returning concrete type T (constrained to
 implement Permission) and registers it into r under key. It panics if key is
-a reserved function (see ReservedFuncs).
+a reserved built-in function name (use or env_*).
 
 ### Func VerifyEssentialFuncs
 ```go
@@ -648,184 +634,6 @@ Reason returns the explanation or matched rule for the decision.
 
 
 
-### Type EnvAllowPermission
-```go
-type EnvAllowPermission struct {
-	// contains filtered or unexported fields
-}
-```
-EnvAllowPermission matches EnvRequest names to include from the host env.
-
-### Methods
-
-```go
-func (*EnvAllowPermission) Kind() string
-```
-Kind returns KindEnv.
-
-
-```go
-func (p *EnvAllowPermission) Match(_ context.Context, req Request) (bool, string, error)
-```
-Match reports whether req.Name matches any configured regex.
-
-
-```go
-func (r EnvAllowPermission) Patterns() []string
-```
-Patterns returns a copy of the configured regular expression strings.
-
-
-```go
-func (r EnvAllowPermission) Regexps() []*regexp.Regexp
-```
-Regexps returns a copy of the compiled regular expressions.
-
-
-
-
-### Type EnvFilePermission
-```go
-type EnvFilePermission struct {
-	// contains filtered or unexported fields
-}
-```
-EnvFilePermission loads environment variables from one or more .env files
-using cmdutil/envfile. The files are read once, when the configuration is
-compiled, so later changes to them are not seen by the resulting Policy.
-
-### Methods
-
-```go
-func (p *EnvFilePermission) ApplyEnv(env map[string]string)
-```
-ApplyEnv sets all variables loaded from the configured .env files in env.
-
-
-```go
-func (p *EnvFilePermission) Files() []string
-```
-Files returns a copy of the configured .env file paths.
-
-
-```go
-func (*EnvFilePermission) Kind() string
-```
-Kind returns KindEnv.
-
-
-```go
-func (*EnvFilePermission) Match(context.Context, Request) (bool, string, error)
-```
-Match returns false; EnvFilePermission applies loaded values via ApplyEnv.
-
-
-```go
-func (p *EnvFilePermission) Vars() map[string]string
-```
-Vars returns a copy of the variables loaded from the .env files.
-
-
-
-
-### Type EnvRemovePermission
-```go
-type EnvRemovePermission struct {
-	// contains filtered or unexported fields
-}
-```
-EnvRemovePermission matches EnvRequest names to strip from the environment.
-
-### Methods
-
-```go
-func (*EnvRemovePermission) Kind() string
-```
-Kind returns KindEnv.
-
-
-```go
-func (p *EnvRemovePermission) Match(_ context.Context, req Request) (bool, string, error)
-```
-Match reports whether req.Name matches any configured regex.
-
-
-```go
-func (r EnvRemovePermission) Patterns() []string
-```
-Patterns returns a copy of the configured regular expression strings.
-
-
-```go
-func (r EnvRemovePermission) Regexps() []*regexp.Regexp
-```
-Regexps returns a copy of the compiled regular expressions.
-
-
-
-
-### Type EnvRequest
-```go
-type EnvRequest struct{ Name string }
-```
-EnvRequest checks whether an environment variable named Name is permitted.
-
-### Methods
-
-```go
-func (EnvRequest) Kind() string
-```
-Kind returns KindEnv.
-
-
-
-
-### Type EnvSetPermission
-```go
-type EnvSetPermission struct {
-	// contains filtered or unexported fields
-}
-```
-EnvSetPermission sets explicit KEY=VALUE environment entries for an action.
-
-### Methods
-
-```go
-func (p *EnvSetPermission) ApplyEnv(env map[string]string)
-```
-ApplyEnv sets all configured KEY=VALUE pairs in env.
-
-
-```go
-func (*EnvSetPermission) Kind() string
-```
-Kind returns KindEnv.
-
-
-```go
-func (*EnvSetPermission) Match(context.Context, Request) (bool, string, error)
-```
-Match returns false; EnvSetPermission applies explicit values via ApplyEnv.
-
-
-```go
-func (p *EnvSetPermission) Vars() map[string]string
-```
-Vars returns a copy of the configured KEY=VALUE map.
-
-
-
-
-### Type EnvSetter
-```go
-type EnvSetter interface {
-	ApplyEnv(env map[string]string)
-}
-```
-EnvSetter is optionally implemented by Permission types that inject or
-override environment variables when filtering an action's environment.
-
-
 ### Type EssentialFunc
 ```go
 type EssentialFunc struct {
@@ -840,9 +648,6 @@ type EssentialFunc struct {
 	// Builtin reports whether this package provides the function itself, via
 	// DefaultRegistry, rather than leaving it to a platform implementation.
 	Builtin bool
-	// Reserved reports whether this function is reserved by this package and
-	// cannot be overridden by an external registry.
-	Reserved bool
 	// Regex reports whether each argument is a regular expression (parsed via
 	// ParseFileRegex).
 	Regex bool
@@ -869,13 +674,6 @@ func FileFuncs() []EssentialFunc
 FileFuncs returns the essential filesystem permission functions. See
 EssentialFuncs for the contract they are part of, and FileRequest for what
 the permissions they compile are asked.
-
-
-```go
-func ReservedFuncs() []EssentialFunc
-```
-ReservedFuncs returns the subset of EssentialFuncs that are reserved by this
-package and cannot be overridden by external registries.
 
 
 
@@ -1193,10 +991,7 @@ factories that compile them from parsed string arguments.
 ```go
 func DefaultRegistry() *Registry
 ```
-DefaultRegistry returns a clone of the built-in registry pre-populated with
-the permission functions implemented by this package (env_allow, env_rm,
-env_set, env_file). The action, file, net and signal functions must be
-provided by the program.
+DefaultRegistry returns a clone of the built-in registry.
 
 
 ```go
@@ -1437,8 +1232,9 @@ permit `/var/tmpfoo`.
 | Function | Kind | Arguments | Meaning |
 |----------|------|-----------|---------|
 | `action` | action | regular expressions | The commands this action may itself run, matched against the command line or an action name. |
-| `env_allow` | env | regular expressions | Environment variable names that are passed through from the host. Variables not matched are dropped. |
-| `env_rm` | env | regular expressions | Environment variable names that are always removed. It is a deny by default, so `!env_rm` allows rather than removes. |
+| `env_new` | env | none | Resets the action's environment to empty. Without `env_new()`, the action starts with the host environment. |
+| `env_allow` | env | regular expressions | Environment variable names to copy from the host environment into the action's environment. |
+| `env_rm` | env | regular expressions | Environment variable names to remove from the action's environment. |
 | `env_set` | env | `KEY=VALUE` | Variables set, or overridden, in the resulting environment. |
 | `env_file` | env | file names | Variables loaded from `.env` files, read once when the configuration is compiled. |
 | `read_glob` | file-read | absolute globs | Reading a single file (`/etc/hosts`), a directory tree (`/dir/**`), or a single-directory `path.Match` subset (`/var/log/*.log`). Globs are slash separated and must be clean paths: a trailing slash, `.` or `..` is an error. |
@@ -1469,15 +1265,16 @@ request describes the process being signalled by exactly one relationship to the
 confined process: itself (`ToSelf`), another member of its process group
 (`ToGroupMember`) or a process outside it (`ToOutsider`).
 
-The environment of an allowed command is the host environment reduced to the
-variables matching an `env_allow` and no `env_rm`, with the `env_set` and
-`env_file` values then applied in the order written.
+The environment of an allowed command starts from the host environment (or empty
+if `env_new()` is called), and `env_new`, `env_allow`, `env_rm`, `env_set`, and
+`env_file` are applied in the order written.
 
-The `action` and `env` functions are implemented by this package, and are
-provided by `DefaultRegistry`. The file and network functions are essential
-but not implemented here: they are the vocabulary that a program or platform
-enforcing them, for example with an operating system sandbox, must provide, so
-that one configuration means the same thing everywhere. `Config.Compile`
+The `env_*` functions and `use` are built into the compiler itself and cannot be
+overridden by external registries. The `action`, file, network, and signal
+functions are essential (`EssentialFuncs`) but not implemented here: they are
+the vocabulary that a program or platform enforcing them, for example with an
+operating system sandbox, must provide, so that one configuration means the same
+thing everywhere. `Config.Compile`
 requires every essential function (`EssentialFuncs`) to be provided by the
 registries it is given, and a program that cannot enforce some of them says so
 by including `UnsupportedFuncs`, in which case a configuration using one is

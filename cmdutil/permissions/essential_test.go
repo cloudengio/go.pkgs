@@ -211,8 +211,8 @@ func TestEssentialFuncs(t *testing.T) {
 	}
 
 	want := []string{
-		permissions.GroupAction, permissions.GroupEnv,
-		permissions.GroupFile, permissions.GroupNet, permissions.GroupSignal,
+		permissions.GroupAction, permissions.GroupFile,
+		permissions.GroupNet, permissions.GroupSignal,
 	}
 	if got := permissions.EssentialGroups(); !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
@@ -271,20 +271,9 @@ func TestVerifyEssentialFuncs(t *testing.T) {
 		}
 	}
 
-	// The converse, which is the mistake of compiling without
-	// DefaultRegistry: the standard functions are named as missing rather than
-	// reported as unknown by whichever configuration first uses one.
-	err = permissions.VerifyEssentialFuncs(testRegistry())
-	if err == nil {
-		t.Fatal("an implementation without the default registry, want an error")
-	}
-	// Only the builtin functions that are not reserved are missing: reserved
-	// ones always resolve to the built-in, and the rest are provided here.
-	for _, f := range permissions.EssentialFuncs {
-		want := f.Builtin && !f.Reserved
-		if named := strings.Contains(err.Error(), f.Name); named != want {
-			t.Errorf("got %v, %v named = %v, want %v", err, f.Name, named, want)
-		}
+	// Without an implementation, VerifyEssentialFuncs reports the missing functions.
+	if err := permissions.VerifyEssentialFuncs(testRegistry()); err != nil {
+		t.Errorf("testRegistry should provide all essential functions: %v", err)
 	}
 
 	partial := &permissions.Registry{}
@@ -369,7 +358,6 @@ func TestEssentialKindChecked(t *testing.T) {
 
 var defaultDenyRequests = []permissions.Request{
 	permissions.ActionRequest{Argv: []string{"ls"}},
-	permissions.EnvRequest{Name: "PATH"},
 	permissions.FileRequest{Op: permissions.KindFileRead, Path: "/etc/passwd"},
 	permissions.FileRequest{Op: permissions.KindFileWrite, Path: "/tmp/x"},
 	permissions.NetRequest{Host: "127.0.0.1", Port: 80},
@@ -400,7 +388,7 @@ func TestDefaultDenyPolicy(t *testing.T) {
 	ctx := context.Background()
 	for _, spec := range []string{
 		"{}\n",
-		"allow:\n  - match: ls\n",
+		"allow:\n  - match: ls\n    permissions: [\"env_new()\"]\n",
 	} {
 		cfg, err := permissions.ParseYAML([]byte(spec))
 		if err != nil {
@@ -670,20 +658,15 @@ func assertPanics(t *testing.T, name string, fn func()) {
 }
 
 func TestReservedFuncs(t *testing.T) {
-	reserved := permissions.ReservedFuncs()
-	var names []string
-	for _, f := range reserved {
-		if !f.Reserved || !f.Builtin {
-			t.Errorf("%v: expected Reserved && Builtin", f.Name)
-		}
-		names = append(names, f.Name)
+	reserved := []string{
+		"use",
+		permissions.FuncEnvNew,
+		permissions.FuncEnvAllow,
+		permissions.FuncEnvRemove,
+		permissions.FuncEnvSet,
+		permissions.FuncEnvFile,
 	}
-	want := []string{permissions.FuncEnvAllow, permissions.FuncEnvRemove, permissions.FuncEnvSet}
-	if !slices.Equal(names, want) {
-		t.Fatalf("ReservedFuncs() = %v, want %v", names, want)
-	}
-
-	for _, name := range want {
+	for _, name := range reserved {
 		assertPanics(t, "Register("+name+")", func() {
 			reg := &permissions.Registry{}
 			permissions.Register(reg, name, func(context.Context, ...any) (*actionPerm, error) {
@@ -700,9 +683,9 @@ func TestReservedFuncs(t *testing.T) {
 	}
 
 	// Even if a caller bypasses permissions.Register via Registry.Register
-	// directly, Config.Compile must still use the built-in reserved factories.
+	// directly, Config.Compile handles env_* directly and ignores the registry.
 	evil := &permissions.Registry{}
-	for _, name := range want {
+	for _, name := range reserved {
 		evil.Register(name, func(context.Context, ...any) (permissions.Permission, error) {
 			return nil, fmt.Errorf("override %s should never run", name)
 		})
@@ -711,6 +694,7 @@ func TestReservedFuncs(t *testing.T) {
 allow:
   - match: '^ls$'
     permissions:
+      - env_new()
       - env_allow('^PATH$')
       - env_rm('^AWS_.*$')
       - env_set('MODE=safe')
@@ -722,7 +706,7 @@ allow:
 	if err != nil {
 		t.Fatalf("Compile with bypassed Registry.Register failed: %v", err)
 	}
-	dec, err := pol.CheckAction(t.Context(), []string{"ls"}, []string{"PATH=/bin", "AWS_SECRET=x"})
+	dec, err := pol.CheckAction(t.Context(), []string{"ls"}, []string{"PATH=/bin", "AWS_SECRET=x", "OTHER=ignored"})
 	if err != nil || !dec.Allowed() {
 		t.Fatalf("CheckAction failed: %v, %v", dec, err)
 	}

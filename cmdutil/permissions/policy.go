@@ -58,8 +58,9 @@ func (rl ruleList) evaluate(ctx context.Context, req Request) (bool, string, err
 }
 
 type permissionSet struct {
-	deny  ruleList
-	allow ruleList
+	deny   ruleList
+	allow  ruleList
+	envOps []envOp
 }
 
 func evaluatePermissionRules(ctx context.Context, deny, allow ruleList, req Request) (bool, string, error) {
@@ -74,32 +75,6 @@ func evaluatePermissionRules(ctx context.Context, deny, allow ruleList, req Requ
 		return true, reason, nil
 	}
 	return false, "no matching allow rule", nil
-}
-
-func (ps *permissionSet) filterEnv(ctx context.Context, environ []string) ([]string, error) {
-	kept := make(map[string]string)
-	for _, entry := range environ {
-		k, v, ok := strings.Cut(entry, "=")
-		if !ok {
-			continue
-		}
-		allowed, _, err := evaluatePermissionRules(ctx, ps.deny, ps.allow, EnvRequest{Name: k})
-		if err != nil {
-			return nil, err
-		}
-		if allowed {
-			kept[k] = v
-		}
-	}
-	for _, s := range Of[EnvSetter](ps.allow) {
-		s.ApplyEnv(kept)
-	}
-	keys := slices.Sorted(maps.Keys(kept))
-	out := make([]string, len(keys))
-	for i, k := range keys {
-		out[i] = k + "=" + kept[k]
-	}
-	return out, nil
 }
 
 // Bits recording which of the state-bearing methods of a Decision have been
@@ -440,6 +415,14 @@ func (comp *compiler) compileList(ctx context.Context, exprs []string) (*permiss
 			}
 			continue
 		}
+		if isEnvFunc(expr.name) {
+			op, err := compileEnvOp(ctx, expr, raw)
+			if err != nil {
+				return nil, err
+			}
+			ps.envOps = append(ps.envOps, op)
+			continue
+		}
 		perm, isDeny, err := comp.compilePermission(ctx, expr, raw)
 		if err != nil {
 			return nil, err
@@ -468,6 +451,7 @@ func (comp *compiler) compileUse(ctx context.Context, ps *permissionSet, expr pa
 		}
 		ps.deny = append(ps.deny, sub.deny...)
 		ps.allow = append(ps.allow, sub.allow...)
+		ps.envOps = append(ps.envOps, sub.envOps...)
 	}
 	return nil
 }
@@ -494,14 +478,7 @@ func (comp *compiler) compilePermission(ctx context.Context, expr parsedExpr, ra
 	if f, ok := essentialFunc(funcName); ok && perm.Kind() != f.Kind {
 		return nil, false, fmt.Errorf("%q: %s must report kind %q, not %q", raw, funcName, f.Kind, perm.Kind())
 	}
-	if _, ok := perm.(EnvSetter); ok && expr.deny {
-		return nil, false, fmt.Errorf("cannot negate %s in %q", expr.name, raw)
-	}
-	isDeny := expr.deny
-	if dd, ok := perm.(defaultDenier); ok && dd.defaultDeny() {
-		isDeny = !isDeny
-	}
-	return perm, isDeny, nil
+	return perm, expr.deny, nil
 }
 
 func resolveGlobCall(name string, args []string) (string, []string, error) {
@@ -535,6 +512,9 @@ func resolveGlobCall(name string, args []string) (string, []string, error) {
 // environment, and granted/denied Permission instances. Denied decisions
 // (including when KillSwitch is active) are returned already expired.
 func (p *Policy) CheckAction(ctx context.Context, argv, environ []string) (*Decision, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if p == nil {
 		p = &Policy{}
 	}
@@ -549,15 +529,11 @@ func (p *Policy) CheckAction(ctx context.Context, argv, environ []string) (*Deci
 		return newDeniedDecision(act.name, reason), nil
 	}
 	if act, ok := matchActions(p.allow, argv); ok {
-		env, err := act.perms.filterEnv(ctx, environ)
-		if err != nil {
-			return nil, err
-		}
 		return &Decision{
 			allowed: true,
 			action:  act.name,
 			argv:    slices.Clone(argv),
-			env:     env,
+			env:     applyEnvOps(act.perms.envOps, environ),
 			allow:   slices.Clone(act.perms.allow),
 			deny:    slices.Clone(act.perms.deny),
 		}, nil
