@@ -96,8 +96,9 @@ permit `/var/tmpfoo`.
 | Function | Kind | Arguments | Meaning |
 |----------|------|-----------|---------|
 | `action` | action | regular expressions | The commands this action may itself run, matched against the command line or an action name. |
-| `env_allow` | env | regular expressions | Environment variable names that are passed through from the host. Variables not matched are dropped. |
-| `env_rm` | env | regular expressions | Environment variable names that are always removed. It is a deny by default, so `!env_rm` allows rather than removes. |
+| `env_new` | env | none | Resets the action's environment to empty. Without `env_new()`, the action starts with the host environment. |
+| `env_allow` | env | regular expressions | Environment variable names to copy from the host environment into the action's environment. |
+| `env_rm` | env | regular expressions | Environment variable names to remove from the action's environment. |
 | `env_set` | env | `KEY=VALUE` | Variables set, or overridden, in the resulting environment. |
 | `env_file` | env | file names | Variables loaded from `.env` files, read once when the configuration is compiled. |
 | `read_glob` | file-read | absolute globs | Reading a single file (`/etc/hosts`), a directory tree (`/dir/**`), or a single-directory `path.Match` subset (`/var/log/*.log`). Globs are slash separated and must be clean paths: a trailing slash, `.` or `..` is an error. |
@@ -128,15 +129,16 @@ request describes the process being signalled by exactly one relationship to the
 confined process: itself (`ToSelf`), another member of its process group
 (`ToGroupMember`) or a process outside it (`ToOutsider`).
 
-The environment of an allowed command is the host environment reduced to the
-variables matching an `env_allow` and no `env_rm`, with the `env_set` and
-`env_file` values then applied in the order written.
+The environment of an allowed command starts from the host environment (or empty
+if `env_new()` is called), and `env_new`, `env_allow`, `env_rm`, `env_set`, and
+`env_file` are applied in the order written.
 
-The `action` and `env` functions are implemented by this package, and are
-provided by `DefaultRegistry`. The file and network functions are essential
-but not implemented here: they are the vocabulary that a program or platform
-enforcing them, for example with an operating system sandbox, must provide, so
-that one configuration means the same thing everywhere. `Config.Compile`
+The `env_*` functions and `use` are built into the compiler itself and cannot be
+overridden by external registries. The `action`, file, network, and signal
+functions are essential (`EssentialFuncs`) but not implemented here: they are
+the vocabulary that a program or platform enforcing them, for example with an
+operating system sandbox, must provide, so that one configuration means the same
+thing everywhere. `Config.Compile`
 requires every essential function (`EssentialFuncs`) to be provided by the
 registries it is given, and a program that cannot enforce some of them says so
 by including `UnsupportedFuncs`, in which case a configuration using one is
@@ -154,12 +156,11 @@ the following order:
    filtered environment.
 3. Otherwise the command is denied.
 
-The `Argv`, `Env`, `Allow`, `Deny` and `Permits` methods of a `Decision` can each
-be called once only, in any order; a later call returns the zero value, or for
-`Permits` a denial. `Allowed`, `Action`, `Reason` and `Expired` are
-informational and can be called repeatedly. `Expired` reports when the decision
-is denied or any of the once-only methods has been used. `KillSwitch` disables
-every `Decision` in the process, permanently.
-`Decision.Permits` answers one further request, such as an `ActionRequest`,
-`FileRequest` or `NetRequest`: any matching deny permission denies it, otherwise
-any matching allow permission permits it, and otherwise it is denied.
+The `Argv`, `Env`, `Allow` and `Deny` methods of a `Decision` can each be called
+once only, in any order; a later call returns the zero value. `Allowed`,
+`Action`, `Reason` and `Expired` are informational and can be called
+repeatedly. `Expired` reports when the decision is denied or any of the
+once-only methods has been used. `KillSwitch` disables every `Decision` in the
+process, permanently. `Allow` and `Deny` (or `AllowOf` and `DenyOf`) return the
+compiled `Permission` values for the caller to inspect or translate into sandbox
+rules.

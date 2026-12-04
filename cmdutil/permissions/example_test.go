@@ -12,13 +12,13 @@ import (
 	"cloudeng.io/cmdutil/cmdjson"
 	"cloudeng.io/cmdutil/cmdyaml"
 	"cloudeng.io/cmdutil/permissions"
-	"cloudeng.io/cmdutil/registry"
 )
 
 func ExamplePolicy_CheckAction() {
 	const spec = `
 permissions:
   go-env:
+    - env_new()
     - env_allow('^PATH$', '^GOPATH$')
     - env_rm('^AWS_.*$')
 
@@ -49,12 +49,6 @@ allow:
 	}
 	fmt.Println("allowed:", dec.Allowed(), "action:", dec.Action(), "env:", dec.Env())
 
-	gopathAllowed, _, err := dec.Permits(ctx, permissions.EnvRequest{Name: "GOPATH"})
-	if err != nil {
-		panic(err)
-	}
-	fmt.Println("GOPATH allowed:", gopathAllowed)
-
 	denied, err := pol.CheckAction(ctx, []string{"git", "push", "origin"}, hostEnv)
 	if err != nil {
 		panic(err)
@@ -63,34 +57,26 @@ allow:
 
 	// Output:
 	// allowed: true action: inspect env: [GOPATH=/go MODE=sandboxed PATH=/usr/bin]
-	// GOPATH allowed: true
 	// git push allowed: false reason: denied by action "no-push"
 }
-
-type exampleNetReq struct{ Host string }
-
-func (exampleNetReq) Kind() string { return "net" }
 
 type exampleNetPerm struct {
 	re *regexp.Regexp
 }
 
 func (p *exampleNetPerm) Kind() string { return "net" }
-func (p *exampleNetPerm) Match(_ context.Context, req permissions.Request) (bool, string, error) {
-	if r, ok := req.(exampleNetReq); ok && p.re.MatchString(r.Host) {
-		return true, p.re.String(), nil
+func (p *exampleNetPerm) Args(args ...string) error {
+	re, err := regexp.Compile(args[0])
+	if err != nil {
+		return err
 	}
-	return false, "", nil
+	p.re = re
+	return nil
 }
 func (p *exampleNetPerm) Pattern() string { return p.re.String() }
 
-func newExampleNetPerm(_ context.Context, args ...any) (*exampleNetPerm, error) {
-	pats := registry.ConvertAnyArgs[string](args...)
-	re, err := regexp.Compile(pats[0])
-	if err != nil {
-		return nil, err
-	}
-	return &exampleNetPerm{re: re}, nil
+func newExampleNetPerm(_ context.Context, _ ...any) (*exampleNetPerm, error) {
+	return &exampleNetPerm{}, nil
 }
 
 func ExampleRegister() {
@@ -98,6 +84,7 @@ func ExampleRegister() {
 allow:
   - match: '^fetch\b'
     permissions:
+      - env_new()
       - env_allow('^PATH$')
       - net('^api\.github\.com$')
       - '!net("^169\\.254\\.")'

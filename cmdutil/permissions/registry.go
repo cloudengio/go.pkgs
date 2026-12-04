@@ -11,18 +11,13 @@ import (
 	"cloudeng.io/cmdutil/registry"
 )
 
-// Request represents a system interaction or environment check evaluated
-// against compiled permissions.
-type Request interface {
-	Kind() string
-}
-
 // Permission is a compiled permission rule created by a PermissionFactory
 // from a function expression in a Config. Polarity (allow vs. deny) is tracked
-// by the evaluator so implementations only report whether they match req.
+// by the evaluator. Args receives the string arguments from the config
+// expression.
 type Permission interface {
 	Kind() string
-	Match(ctx context.Context, req Request) (matched bool, reason string, err error)
+	Args(args ...string) error
 }
 
 // Registry maps permission function names (such as "read_glob" or "env_rm")
@@ -34,25 +29,18 @@ type PermissionFactory = registry.New[Permission]
 
 var defaultRegistry = &Registry{}
 
-// DefaultRegistry returns a clone of the built-in registry pre-populated with
-// the permission functions implemented by this package (env_allow, env_rm,
-// env_set, env_file). The action, file, net and signal functions must be
-// provided by the program.
+// DefaultRegistry returns a clone of the built-in registry.
 func DefaultRegistry() *Registry {
 	return defaultRegistry.Clone()
 }
 
 // Register adapts a factory returning concrete type T (constrained to
 // implement Permission) and registers it into r under key. It panics if key
-// is a reserved function (see ReservedFuncs).
+// is a reserved built-in function name (use or env_*).
 func Register[T Permission](r *Registry, key string, factory registry.New[T]) {
 	if isReserved(key) {
 		panic(fmt.Sprintf("permissions: cannot register reserved function %q", key))
 	}
-	registerBuiltin(r, key, factory)
-}
-
-func registerBuiltin[T Permission](r *Registry, key string, factory registry.New[T]) {
 	r.Register(key, func(ctx context.Context, args ...any) (Permission, error) {
 		return factory(ctx, args...)
 	})
@@ -95,12 +83,8 @@ func DenyOf[T any](d *Decision) []T {
 }
 
 // lookupFactory returns the factory for key from the first registry that
-// provides it. Reserved functions always resolve to the built-in, whether or
-// not a registry provides them.
+// provides it.
 func lookupFactory(key string, regs []*Registry) PermissionFactory {
-	if isReserved(key) {
-		return defaultRegistry.Get(key)
-	}
 	for _, r := range regs {
 		if r == nil {
 			continue

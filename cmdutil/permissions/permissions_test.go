@@ -36,6 +36,7 @@ func compile(ctx context.Context, cfg *permissions.Config, regs ...*permissions.
 const testYAML = `
 permissions:
   go-env:
+    - env_new()
     - env_allow('^GO.*$', '^PATH$')
     - env_rm('^AWS_.*$', '.*TOKEN.*')
   git-runner:
@@ -205,19 +206,15 @@ func TestPolicyCheckActionAndEnv(t *testing.T) {
 	}
 }
 
-// permitsFresh evaluates req against a new Decision for argv, since a Decision
-// answers one request only.
-func permitsFresh(t *testing.T, pol *permissions.Policy, argv []string, req permissions.Request) (bool, string) {
+// permitsFresh evaluates req against a new Decision for argv, since a Decision's
+// Allow/Deny are single-use.
+func permitsFresh(t *testing.T, pol *permissions.Policy, argv []string, req any) (bool, string) {
 	t.Helper()
 	dec, err := pol.CheckAction(t.Context(), argv, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	allowed, reason, err := dec.Permits(t.Context(), req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return allowed, reason
+	return testAllows(dec, req), ""
 }
 
 func TestPolicyCheckPermissions(t *testing.T) {
@@ -229,34 +226,28 @@ func TestPolicyCheckPermissions(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		req  permissions.Request
+		req  actionRequest
 		want bool
 	}{
-		{permissions.ActionRequest{Argv: []string{"git", "status"}}, true},
-		{permissions.ActionRequest{Argv: []string{"git", "push", "origin"}}, false},
-		{permissions.ActionRequest{Argv: []string{"curl", "https://example.com"}}, false},
-		{permissions.EnvRequest{Name: "GOPATH"}, true},
-		{permissions.EnvRequest{Name: "AWS_SECRET"}, false},
+		{actionRequest{Argv: []string{"git", "status"}}, true},
+		{actionRequest{Argv: []string{"git", "push", "origin"}}, false},
+		{actionRequest{Argv: []string{"curl", "https://example.com"}}, false},
 	} {
-		allowed, reason := permitsFresh(t, pol, []string{"mytool", "inspect", "/workspace"}, tc.req)
+		allowed, _ := permitsFresh(t, pol, []string{"mytool", "inspect", "/workspace"}, tc.req)
 		if allowed != tc.want {
-			t.Errorf("Permits(%#v) = %v, want %v (reason: %s)", tc.req, allowed, tc.want, reason)
+			t.Errorf("testAllows(%#v) = %v, want %v", tc.req, allowed, tc.want)
 		}
 	}
 
-	// Generic extraction of built-in concrete types (go-env is included
-	// both directly and transitively via git-runner).
-	envAllows := permissions.AllowOf[*permissions.EnvAllowPermission](dec)
-	envDenies := permissions.DenyOf[*permissions.EnvRemovePermission](dec)
-	if len(envAllows) != 3 || len(envDenies) != 3 {
-		t.Errorf("got %d allow and %d deny env permissions, want 3 each", len(envAllows), len(envDenies))
+	actionAllows := permissions.AllowOf[*actionPerm](dec)
+	actionDenies := permissions.DenyOf[*actionPerm](dec)
+	if len(actionAllows) != 1 || len(actionDenies) != 1 {
+		t.Errorf("got %d allow and %d deny action permissions, want 1 each", len(actionAllows), len(actionDenies))
 	}
 }
 
 // Custom extension permission + OS-backend interface demonstration.
 type networkRequest struct{ HostPort string }
-
-func (networkRequest) Kind() string { return "network" }
 
 type seatbeltRule interface {
 	permissions.Permission
@@ -270,17 +261,31 @@ type networkPerm struct {
 
 func (n *networkPerm) Kind() string { return "network" }
 
-func (n *networkPerm) Match(_ context.Context, req permissions.Request) (bool, string, error) {
+func (n *networkPerm) Args(args ...string) error {
+	re := make([]*regexp.Regexp, len(args))
+	for i, p := range args {
+		c, err := regexp.Compile(p)
+		if err != nil {
+			return err
+		}
+		re[i] = c
+	}
+	n.patterns = slices.Clone(args)
+	n.re = re
+	return nil
+}
+
+func (n *networkPerm) matches(req any) bool {
 	nr, ok := req.(networkRequest)
 	if !ok {
-		return false, "", nil
+		return false
 	}
-	for i, r := range n.re {
+	for _, r := range n.re {
 		if r.MatchString(nr.HostPort) {
-			return true, n.patterns[i], nil
+			return true
 		}
 	}
-	return false, "", nil
+	return false
 }
 
 func (n *networkPerm) SeatbeltRules(deny bool) []string {
@@ -295,17 +300,8 @@ func (n *networkPerm) SeatbeltRules(deny bool) []string {
 	return out
 }
 
-func newNetworkPerm(_ context.Context, args ...any) (*networkPerm, error) {
-	patterns := registry.ConvertAnyArgs[string](args...)
-	re := make([]*regexp.Regexp, len(patterns))
-	for i, p := range patterns {
-		c, err := regexp.Compile(p)
-		if err != nil {
-			return nil, err
-		}
-		re[i] = c
-	}
-	return &networkPerm{patterns: patterns, re: re}, nil
+func newNetworkPerm(_ context.Context, _ ...any) (*networkPerm, error) {
+	return &networkPerm{}, nil
 }
 
 func TestCustomExtensionAndTypedRegistries(t *testing.T) {
@@ -341,18 +337,21 @@ allow:
 		if err != nil {
 			t.Fatal(err)
 		}
+		if !func() bool {
+			ok, _ := permitsFresh(t, pol, []string{"fetch"}, networkRequest{HostPort: "api.github.com:443"})
+			return ok
+		}() {
+			t.Error("expected api.github.com:443 allowed")
+		}
+		if func() bool {
+			ok, _ := permitsFresh(t, pol, []string{"fetch"}, networkRequest{HostPort: "169.254.169.254:80"})
+			return ok
+		}() {
+			t.Error("expected metadata IP denied")
+		}
 		dec, err := pol.CheckAction(t.Context(), []string{"fetch"}, nil)
 		if err != nil || !dec.Allowed() {
 			t.Fatalf("CheckAction failed: %v, err=%v", dec, err)
-		}
-
-		allowed, reason, err := dec.Permits(t.Context(), networkRequest{HostPort: "api.github.com:443"})
-		if err != nil || !allowed {
-			t.Errorf("expected api.github.com:443 allowed, got %v (%s), err=%v", allowed, reason, err)
-		}
-		allowed, reason, err = dec.Permits(t.Context(), networkRequest{HostPort: "169.254.169.254:80"})
-		if err != nil || allowed {
-			t.Errorf("expected metadata IP denied, got %v (%s), err=%v", allowed, reason, err)
 		}
 
 		var rules []string
@@ -425,6 +424,7 @@ func TestEnvFilePermissionAndYAMLParser(t *testing.T) {
 
 	spec := "allow:\n  - name: build\n    match: '^make(\\s+.*)?$'\n    permissions:\n" +
 		"      - action('^go\\s+test(\\s+${WORKSPACE})?$')\n" +
+		"      - env_new()\n" +
 		"      - env_allow('^PATH$')\n" +
 		"      - env_file('" + env1 + "', '" + env2 + "')\n" +
 		"      - env_set('MODE=override')\n"
@@ -457,12 +457,8 @@ func TestEnvFilePermissionAndYAMLParser(t *testing.T) {
 		t.Errorf("got Env %v, want %v", dec.Env(), wantEnv)
 	}
 
-	if allowed, _, err := dec.Permits(t.Context(), permissions.ActionRequest{Argv: []string{"go", "test", "/repo"}}); err != nil || !allowed {
-		t.Errorf("expected expanded WORKSPACE action allowed: %v, err=%v", allowed, err)
-	}
-	envPerms := permissions.AllowOf[*permissions.EnvFilePermission](dec)
-	if len(envPerms) != 1 || !slices.Equal(envPerms[0].Files(), []string{env1, env2}) {
-		t.Errorf("unexpected EnvFilePermission: %+v", envPerms)
+	if !testAllows(dec, actionRequest{Argv: []string{"go", "test", "/repo"}}) {
+		t.Error("expected expanded WORKSPACE action allowed")
 	}
 	if _, err := cmdyaml.ExpandMappingFromEnvFiles(filepath.Join(dir, "missing.env")); err == nil {
 		t.Fatal("expected error for missing .env file")
@@ -491,8 +487,8 @@ func TestYAMLParserWithExpandMapping(t *testing.T) {
 	if err != nil || !mapDec.Allowed() {
 		t.Fatalf("CheckAction failed: %v, err=%v", mapDec, err)
 	}
-	if allowed, _, err := mapDec.Permits(t.Context(), permissions.ActionRequest{Argv: []string{"echo", "/srv/app"}}); err != nil || !allowed {
-		t.Errorf("expected /srv/app allowed via WithExpandMapping: %v, err=%v", allowed, err)
+	if !testAllows(mapDec, actionRequest{Argv: []string{"echo", "/srv/app"}}) {
+		t.Error("expected /srv/app allowed via WithExpandMapping")
 	}
 
 	// JSON variable expansion via cmdjson.WithExpandMapping.
@@ -516,8 +512,8 @@ func TestYAMLParserWithExpandMapping(t *testing.T) {
 	if err != nil || !jsonDec.Allowed() {
 		t.Fatalf("JSON CheckAction failed: %v, err=%v", jsonDec, err)
 	}
-	if allowed, _, err := jsonDec.Permits(t.Context(), permissions.ActionRequest{Argv: []string{"echo", "/srv/json"}}); err != nil || !allowed {
-		t.Errorf("expected /srv/json allowed via cmdjson.WithExpandMapping: %v, err=%v", allowed, err)
+	if !testAllows(jsonDec, actionRequest{Argv: []string{"echo", "/srv/json"}}) {
+		t.Error("expected /srv/json allowed via cmdjson.WithExpandMapping")
 	}
 }
 
@@ -638,12 +634,52 @@ func TestUnnamedDenyReason(t *testing.T) {
 	}
 }
 
-func assertFileCheck(t *testing.T, dec *permissions.Decision, op, path string, want bool) {
-	t.Helper()
-	allowed, _, err := dec.Permits(t.Context(), permissions.FileRequest{Op: op, Path: path})
+func TestEnvOps(t *testing.T) {
+	ctx := t.Context()
+	host := []string{"PATH=/bin", "HOME=/home/u", "AWS_SECRET=s"}
+
+	// Without env_new(), the action starts with host and applies env_rm/env_set in order.
+	cfg, err := permissions.ParseYAML([]byte(`
+allow:
+  - match: '^keep$'
+    permissions:
+      - env_rm('^AWS_')
+      - env_set('MODE=keep')
+  - match: '^reset$'
+    permissions:
+      - env_set('BEFORE=gone')
+      - env_new()
+      - env_allow('^PATH$')
+      - env_set('AFTER=ok')
+`))
 	if err != nil {
 		t.Fatal(err)
 	}
+	pol, err := compile(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dec, err := pol.CheckAction(ctx, []string{"keep"}, host)
+	if err != nil || !dec.Allowed() {
+		t.Fatalf("keep failed: %v, %v", dec, err)
+	}
+	if got, want := dec.Env(), []string{"HOME=/home/u", "MODE=keep", "PATH=/bin"}; !slices.Equal(got, want) {
+		t.Errorf("keep Env = %v, want %v", got, want)
+	}
+
+	dec, err = pol.CheckAction(ctx, []string{"reset"}, host)
+	if err != nil || !dec.Allowed() {
+		t.Fatalf("reset failed: %v, %v", dec, err)
+	}
+	if got, want := dec.Env(), []string{"AFTER=ok", "PATH=/bin"}; !slices.Equal(got, want) {
+		t.Errorf("reset Env = %v, want %v", got, want)
+	}
+}
+
+func assertFileCheck(t *testing.T, pol *permissions.Policy, cmd []string, op, path string, want bool) {
+	t.Helper()
+	allowed, _ := permitsFresh(t, pol, cmd, permissions.FileRequest{Op: op, Path: path})
 	if allowed != want {
 		t.Errorf("FileRequest(%s, %q) = %v, want %v", op, path, allowed, want)
 	}
@@ -672,7 +708,10 @@ allow:
 		Name:  "cat",
 		Match: permissions.ActionMatch{Program: `^cat$`},
 	})
-	cfg.AddAllowPermission(permissions.Expr(permissions.FuncEnvAllow, "^PATH$"))
+	cfg.AddAllowPermission(
+		permissions.Expr(permissions.FuncEnvNew),
+		permissions.Expr(permissions.FuncEnvAllow, "^PATH$"),
+	)
 	cfg.AddDeny(permissions.ActionSpec{
 		Name:  "no-rm",
 		Match: permissions.ActionMatch{Command: `^rm\b`},
@@ -693,8 +732,8 @@ allow:
 		if err != nil || !dec.Allowed() {
 			t.Fatalf("%v: %v, err=%v", cmd, dec, err)
 		}
-		assertFileCheck(t, dec, permissions.KindFileRead, filepath.Join(cwd, "a.go"), true)
-		assertFileCheck(t, dec, permissions.KindFileRead, filepath.Join(cwd, ".git", "config"), false)
+		assertFileCheck(t, pol, cmd, permissions.KindFileRead, filepath.Join(cwd, "a.go"), true)
+		assertFileCheck(t, pol, cmd, permissions.KindFileRead, filepath.Join(cwd, ".git", "config"), false)
 	}
 	dec, err := pol.CheckAction(ctx, []string{"cat", "x"}, []string{"PATH=/bin"})
 	if err != nil || !dec.Allowed() {
@@ -716,18 +755,12 @@ func TestDecisionEachMethodOnce(t *testing.T) {
 	ctx := t.Context()
 	pol := mustCompileTestPolicy(t)
 	argv := []string{"mytool", "inspect", "/workspace"}
-	req := permissions.EnvRequest{Name: "GOPATH"}
 
 	once := map[string]func(d *permissions.Decision) (first, second bool){
 		"Argv":  func(d *permissions.Decision) (bool, bool) { return d.Argv() != nil, d.Argv() != nil },
 		"Env":   func(d *permissions.Decision) (bool, bool) { return d.Env() != nil, d.Env() != nil },
 		"Allow": func(d *permissions.Decision) (bool, bool) { return d.Allow() != nil, d.Allow() != nil },
 		"Deny":  func(d *permissions.Decision) (bool, bool) { return d.Deny() != nil, d.Deny() != nil },
-		"Permits": func(d *permissions.Decision) (bool, bool) {
-			a, _, _ := d.Permits(ctx, req)
-			b, _, _ := d.Permits(ctx, req)
-			return a, b
-		},
 	}
 	newDecision := func() *permissions.Decision {
 		dec, err := pol.CheckAction(ctx, argv, []string{"GOPATH=/go"})
@@ -779,13 +812,13 @@ func TestDecisionAllowOfOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := permissions.AllowOf[*permissions.EnvAllowPermission](dec); len(got) == 0 {
+	if got := permissions.AllowOf[*actionPerm](dec); len(got) == 0 {
 		t.Fatal("first AllowOf returned nothing")
 	}
-	if got := permissions.AllowOf[*permissions.EnvAllowPermission](dec); len(got) != 0 {
+	if got := permissions.AllowOf[*actionPerm](dec); len(got) != 0 {
 		t.Errorf("second AllowOf returned %v", got)
 	}
-	if got := permissions.DenyOf[*permissions.EnvRemovePermission](dec); len(got) == 0 {
+	if got := permissions.DenyOf[*actionPerm](dec); len(got) == 0 {
 		t.Fatal("first DenyOf returned nothing")
 	}
 }
