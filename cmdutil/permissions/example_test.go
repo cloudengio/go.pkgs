@@ -30,7 +30,6 @@ allow:
     match: '^mytool\s+inspect(\s+.*)?$'
     permissions:
       - use('go-env')
-      - action('^git\s+status$')
       - env_set('MODE=sandboxed')
 `
 	ctx := context.Background()
@@ -50,11 +49,11 @@ allow:
 	}
 	fmt.Println("allowed:", dec.Allowed(), "action:", dec.Action(), "env:", dec.Env())
 
-	gitAllowed, _, err := dec.Permits(ctx, permissions.ActionRequest{Argv: []string{"git", "status"}})
+	gopathAllowed, _, err := dec.Permits(ctx, permissions.EnvRequest{Name: "GOPATH"})
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println("git status allowed:", gitAllowed)
+	fmt.Println("GOPATH allowed:", gopathAllowed)
 
 	denied, err := pol.CheckAction(ctx, []string{"git", "push", "origin"}, hostEnv)
 	if err != nil {
@@ -64,7 +63,7 @@ allow:
 
 	// Output:
 	// allowed: true action: inspect env: [GOPATH=/go MODE=sandboxed PATH=/usr/bin]
-	// git status allowed: true
+	// GOPATH allowed: true
 	// git push allowed: false reason: denied by action "no-push"
 }
 

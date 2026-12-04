@@ -30,11 +30,10 @@ const (
 	FuncEnvFile   = "env_file"
 )
 ```
-The canonical names of the permission functions this package implements
-itself, which DefaultRegistry provides. They are part of the essential
-vocabulary like the rest, so that a program compiling a configuration
-without DefaultRegistry is told which functions it is missing rather than
-reporting them as unknown when a configuration uses one. See EssentialFuncs.
+The canonical names of the essential action and environment permission
+functions. FuncEnv* are implemented by this package and provided by
+DefaultRegistry; FuncAction is part of the essential vocabulary implemented
+externally. See EssentialFuncs.
 
 ### GroupAction, GroupEnv, GroupFile, GroupNet, GroupSignal
 ```go
@@ -57,10 +56,9 @@ declines as a whole: an implementation that enforced read_regex but not
 write_regex would accept configurations whose writes it was never going to
 confine.
 
-GroupAction and GroupEnv are implemented by this package, and are listed
-among the essentials so that a program which compiles a configuration
-without DefaultRegistry is told so rather than reporting the standard
-functions as unknown.
+GroupEnv is implemented by this package, and is listed among the essentials
+so that a program which compiles a configuration without DefaultRegistry is
+told so rather than reporting the standard functions as unknown.
 
 ### KindFileRead, KindFileWrite, KindFileExec
 ```go
@@ -216,16 +214,16 @@ cannot parse.
 ### EssentialFuncs
 ```go
 EssentialFuncs = []EssentialFunc{
-	{Name: FuncAction, Kind: KindAction, Group: GroupAction, Builtin: true},
+	{Name: FuncAction, Kind: KindAction, Group: GroupAction},
 
-	{Name: FuncEnvAllow, Kind: KindEnv, Group: GroupEnv, Builtin: true},
-	{Name: FuncEnvRemove, Kind: KindEnv, Group: GroupEnv, Builtin: true},
-	{Name: FuncEnvSet, Kind: KindEnv, Group: GroupEnv, Builtin: true},
+	{Name: FuncEnvAllow, Kind: KindEnv, Group: GroupEnv, Builtin: true, Reserved: true},
+	{Name: FuncEnvRemove, Kind: KindEnv, Group: GroupEnv, Builtin: true, Reserved: true},
+	{Name: FuncEnvSet, Kind: KindEnv, Group: GroupEnv, Builtin: true, Reserved: true},
 	{Name: FuncEnvFile, Kind: KindEnv, Group: GroupEnv, Builtin: true},
 
-	{Name: FuncReadRegex, Kind: KindFileRead, Group: GroupFile, Builtin: true, Regex: true},
-	{Name: FuncWriteRegex, Kind: KindFileWrite, Group: GroupFile, Builtin: true, Regex: true},
-	{Name: FuncExecRegex, Kind: KindFileExec, Group: GroupFile, Builtin: true, Regex: true},
+	{Name: FuncReadRegex, Kind: KindFileRead, Group: GroupFile, Regex: true},
+	{Name: FuncWriteRegex, Kind: KindFileWrite, Group: GroupFile, Regex: true},
+	{Name: FuncExecRegex, Kind: KindFileExec, Group: GroupFile, Regex: true},
 
 	{Name: FuncNetConnect, Kind: KindNetConnect, Group: GroupNet},
 
@@ -334,7 +332,8 @@ Of returns every Permission in perms that implements or has concrete type T.
 func Register[T Permission](r *Registry, key string, factory registry.New[T])
 ```
 Register adapts a factory returning concrete type T (constrained to
-implement Permission) and registers it into r under key.
+implement Permission) and registers it into r under key. It panics if key is
+a reserved function (see ReservedFuncs).
 
 ### Func VerifyEssentialFuncs
 ```go
@@ -398,45 +397,6 @@ func (m *ActionMatch) UnmarshalYAML(value *yaml.Node) error
 ```
 UnmarshalYAML decodes either a scalar regex string or a structured {command
 | program, args} mapping.
-
-
-
-
-### Type ActionPermission
-```go
-type ActionPermission struct {
-	// contains filtered or unexported fields
-}
-```
-ActionPermission matches ActionRequest command lines or action names.
-As for all regular expression permissions, patterns are unanchored searches:
-use ^ and $ to match whole names. Empty patterns are rejected.
-
-### Methods
-
-```go
-func (*ActionPermission) Kind() string
-```
-Kind returns KindAction.
-
-
-```go
-func (p *ActionPermission) Match(_ context.Context, req Request) (bool, string, error)
-```
-Match reports whether req.Name or strings.Join(req.Argv, " ") matches any
-configured regex.
-
-
-```go
-func (r ActionPermission) Patterns() []string
-```
-Patterns returns a copy of the configured regular expression strings.
-
-
-```go
-func (r ActionPermission) Regexps() []*regexp.Regexp
-```
-Regexps returns a copy of the compiled regular expressions.
 
 
 
@@ -564,7 +524,7 @@ func (c *Config) Compile(ctx context.Context, regs ...*Registry) (*Policy, error
 ```
 Compile validates and compiles c against regs in order. If no registries are
 supplied, DefaultRegistry() and UnsupportedFuncs() are used, which is to say
-a program that enforces only the environment and action functions.
+a program that enforces only the environment functions.
 
 The registries must between them provide every function in EssentialFuncs,
 or an error wrapping ErrMissingEssentialFuncs is returned before anything
@@ -611,24 +571,23 @@ type Decision struct {
 }
 ```
 Decision describes the outcome of Policy.CheckAction. It is opaque and
-non-copyable, and the methods that are essential to running an action (Argv,
-Env, Allow, Deny, Permits) can only be called once each, the other methods
-(Allowed, Action, Reason) are considered informational and can be called
-multiple times as can Expired. Second and subsequent calls to an 'expired'
-method return nil. This behaviour prevents a Decision from being used
-more than once and hence enables a kill switch that can disable all future
-actions without concern for cached previous decisions.
+non-copyable. The methods essential to running an action (Argv, Env, Allow,
+Deny and Permits) may each be called once only; later calls return the zero
+value, or for Permits a denial. The other methods (Allowed, Action, Reason
+and Expired) are informational and may be called any number of times. This
+prevents a Decision from being used more than once, and so allows KillSwitch
+to disable all future actions without concern for cached decisions.
 
 A Decision is also disabled by KillSwitch, which is process-wide and cannot
-be undone. Once the KillSwitch is activated all future decisions are created
-as immediately expired.
+be undone. Decisions created once it is active are already expired.
 
 ### Methods
 
 ```go
 func (d *Decision) Action() string
 ```
-Action returns the matched action name, if any.
+Action returns the name of the matched action, or its match expression if it
+has no name. It is empty once KillSwitch has been activated.
 
 
 ```go
@@ -641,7 +600,8 @@ action. AllowOf consumes it.
 ```go
 func (d *Decision) Allowed() bool
 ```
-Allowed reports whether the requested action is permitted.
+Allowed reports whether the requested action is permitted. It is false once
+KillSwitch has been activated.
 
 
 ```go
@@ -666,10 +626,10 @@ Env returns a copy of the resolved environment for the command.
 ```go
 func (d *Decision) Expired() bool
 ```
-Expired reports whether any of Argv, Env, Allow, Deny or Permits has
-been called, or KillSwitch has been activated, either of which leaves the
-Decision unusable. Allowed, Action and Reason are informational and can be
-always be called.
+Expired reports whether the state-bearing methods are no longer usable:
+the Decision was denied, KillSwitch has been activated, or any of Argv,
+Env, Allow, Deny or Permits has been called. Each of those methods remains
+independently single-use. Expired does not use the Decision.
 
 
 ```go
@@ -880,6 +840,9 @@ type EssentialFunc struct {
 	// Builtin reports whether this package provides the function itself, via
 	// DefaultRegistry, rather than leaving it to a platform implementation.
 	Builtin bool
+	// Reserved reports whether this function is reserved by this package and
+	// cannot be overridden by an external registry.
+	Reserved bool
 	// Regex reports whether each argument is a regular expression (parsed via
 	// ParseFileRegex).
 	Regex bool
@@ -906,6 +869,13 @@ func FileFuncs() []EssentialFunc
 FileFuncs returns the essential filesystem permission functions. See
 EssentialFuncs for the contract they are part of, and FileRequest for what
 the permissions they compile are asked.
+
+
+```go
+func ReservedFuncs() []EssentialFunc
+```
+ReservedFuncs returns the subset of EssentialFuncs that are reserved by this
+package and cannot be overridden by external registries.
 
 
 
@@ -1025,44 +995,6 @@ anchored at both ends.
 func (r FileRegex) String() string
 ```
 String returns the original regular expression string.
-
-
-
-
-### Type FileRegexPermission
-```go
-type FileRegexPermission struct {
-	// contains filtered or unexported fields
-}
-```
-FileRegexPermission matches FileRequest paths (for KindFileRead or
-KindFileWrite) against compiled regular expressions.
-
-### Methods
-
-```go
-func (p *FileRegexPermission) Kind() string
-```
-Kind returns the file operation kind (KindFileRead or KindFileWrite).
-
-
-```go
-func (p *FileRegexPermission) Match(_ context.Context, req Request) (bool, string, error)
-```
-Match reports whether filepath.Clean(req.Path) matches any configured regex
-when req is a FileRequest with matching Op.
-
-
-```go
-func (r FileRegexPermission) Patterns() []string
-```
-Patterns returns a copy of the configured regular expression strings.
-
-
-```go
-func (r FileRegexPermission) Regexps() []*regexp.Regexp
-```
-Regexps returns a copy of the compiled regular expressions.
 
 
 
@@ -1243,7 +1175,8 @@ func (p *Policy) CheckAction(ctx context.Context, argv, environ []string) (*Deci
 ```
 CheckAction evaluates argv against the policy's deny actions and then its
 allow actions, returning a Decision containing the requested argv, filtered
-environment, and granted/denied Permission instances.
+environment, and granted/denied Permission instances. Denied decisions
+(including when KillSwitch is active) are returned already expired.
 
 
 
@@ -1260,9 +1193,10 @@ factories that compile them from parsed string arguments.
 ```go
 func DefaultRegistry() *Registry
 ```
-DefaultRegistry returns a clone of the built-in registry pre-populated
-with the standard permission functions (action, env_allow, env_rm, env_set,
-env_file).
+DefaultRegistry returns a clone of the built-in registry pre-populated with
+the permission functions implemented by this package (env_allow, env_rm,
+env_set, env_file). The action, file, net and signal functions must be
+provided by the program.
 
 
 ```go
@@ -1270,7 +1204,7 @@ func RegistryOf[T Permission](r *registry.T[T]) *Registry
 ```
 RegistryOf adapts a typed *registry.T[T] (where T implements Permission)
 into a *Registry so it can be passed to Config.Compile alongside other
-registries.
+registries. It panics if r contains a reserved function (see Register).
 
 
 ```go
@@ -1561,10 +1495,12 @@ the following order:
    filtered environment.
 3. Otherwise the command is denied.
 
-Each method of a `Decision` can be called once only, in any order; a later call
-returns the zero value, or for `Permits` a denial, and `Expired` reports when
-`Argv`, `Env`, `Allow`, `Deny` or `Permits` has been used (`Allowed`, `Action`
-and `Reason` are informational). `KillSwitch` disables every `Decision` in the process, permanently.
+The `Argv`, `Env`, `Allow`, `Deny` and `Permits` methods of a `Decision` can each
+be called once only, in any order; a later call returns the zero value, or for
+`Permits` a denial. `Allowed`, `Action`, `Reason` and `Expired` are
+informational and can be called repeatedly. `Expired` reports when the decision
+is denied or any of the once-only methods has been used. `KillSwitch` disables
+every `Decision` in the process, permanently.
 `Decision.Permits` answers one further request, such as an `ActionRequest`,
 `FileRequest` or `NetRequest`: any matching deny permission denies it, otherwise
 any matching allow permission permits it, and otherwise it is denied.

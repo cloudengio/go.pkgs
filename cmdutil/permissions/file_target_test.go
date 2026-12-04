@@ -178,12 +178,12 @@ allow:
 		}
 	}
 
-	// Verify read_glob / write_glob compiled into FileRegexPermission.
-	if got := len(permissions.AllowOf[*permissions.FileRegexPermission](dec)); got != 3 {
-		t.Errorf("got %d allow FileRegexPermission, want 3", got)
+	// Verify read_glob / write_glob compiled into the externally registered *filePerm.
+	if got := len(permissions.AllowOf[*filePerm](dec)); got != 3 {
+		t.Errorf("got %d allow *filePerm, want 3", got)
 	}
-	if got := len(permissions.DenyOf[*permissions.FileRegexPermission](dec)); got != 2 {
-		t.Errorf("got %d deny FileRegexPermission, want 2", got)
+	if got := len(permissions.DenyOf[*filePerm](dec)); got != 2 {
+		t.Errorf("got %d deny *filePerm, want 2", got)
 	}
 }
 

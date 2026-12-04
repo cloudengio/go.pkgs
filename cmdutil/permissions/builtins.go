@@ -8,7 +8,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -24,11 +23,10 @@ const (
 	KindEnv = "env"
 )
 
-// The canonical names of the permission functions this package implements
-// itself, which DefaultRegistry provides. They are part of the essential
-// vocabulary like the rest, so that a program compiling a configuration
-// without DefaultRegistry is told which functions it is missing rather than
-// reporting them as unknown when a configuration uses one. See EssentialFuncs.
+// The canonical names of the essential action and environment permission
+// functions. FuncEnv* are implemented by this package and provided by
+// DefaultRegistry; FuncAction is part of the essential vocabulary implemented
+// externally. See EssentialFuncs.
 const (
 	FuncAction    = "action"
 	FuncEnvAllow  = "env_allow"
@@ -114,34 +112,6 @@ func (r regexpRuleSet) matchEnv(req Request) (bool, string, error) {
 	return ok, pat, nil
 }
 
-// ActionPermission matches ActionRequest command lines or action names. As
-// for all regular expression permissions, patterns are unanchored searches:
-// use ^ and $ to match whole names. Empty patterns are rejected.
-type ActionPermission struct{ regexpRuleSet }
-
-// Kind returns KindAction.
-func (*ActionPermission) Kind() string { return KindAction }
-
-// Match reports whether req.Name or strings.Join(req.Argv, " ") matches any
-// configured regex.
-func (p *ActionPermission) Match(_ context.Context, req Request) (bool, string, error) {
-	r, ok := req.(ActionRequest)
-	if !ok {
-		return false, "", nil
-	}
-	if r.Name != "" {
-		if matched, pat := p.matchAny(r.Name); matched {
-			return true, pat, nil
-		}
-	}
-	if len(r.Argv) > 0 {
-		if matched, pat := p.matchAny(strings.Join(r.Argv, " ")); matched {
-			return true, pat, nil
-		}
-	}
-	return false, "", nil
-}
-
 // EnvAllowPermission matches EnvRequest names to include from the host env.
 type EnvAllowPermission struct{ regexpRuleSet }
 
@@ -203,9 +173,6 @@ func newRegexpPerm[T Permission](name string, wrap func(regexpRuleSet) T) regist
 }
 
 var (
-	newActionPerm = newRegexpPerm("action", func(rs regexpRuleSet) *ActionPermission {
-		return &ActionPermission{rs}
-	})
 	newEnvAllow = newRegexpPerm("env_allow", func(rs regexpRuleSet) *EnvAllowPermission {
 		return &EnvAllowPermission{rs}
 	})
@@ -280,85 +247,9 @@ func newEnvFile(ctx context.Context, args ...any) (*EnvFilePermission, error) {
 	return &EnvFilePermission{files: files, vars: vars}, nil
 }
 
-// FileRegexPermission matches FileRequest paths (for KindFileRead or
-// KindFileWrite) against compiled regular expressions.
-type FileRegexPermission struct {
-	op string
-	regexpRuleSet
-}
-
-// Kind returns the file operation kind (KindFileRead or KindFileWrite).
-func (p *FileRegexPermission) Kind() string { return p.op }
-
-// Match reports whether filepath.Clean(req.Path) matches any configured regex
-// when req is a FileRequest with matching Op.
-func (p *FileRegexPermission) Match(_ context.Context, req Request) (bool, string, error) {
-	r, ok := req.(FileRequest)
-	if !ok || r.Op != p.op {
-		return false, "", nil
-	}
-	matched, pat := p.matchAny(filepath.Clean(r.Path))
-	return matched, pat, nil
-}
-
-func newFileRegex(name, op string, args ...any) (*FileRegexPermission, error) {
-	rs, err := compileRegexps(name, args...)
-	if err != nil {
-		return nil, err
-	}
-	return &FileRegexPermission{op: op, regexpRuleSet: rs}, nil
-}
-
-func newReadRegex(_ context.Context, args ...any) (*FileRegexPermission, error) {
-	return newFileRegex(FuncReadRegex, KindFileRead, args...)
-}
-
-func newWriteRegex(_ context.Context, args ...any) (*FileRegexPermission, error) {
-	return newFileRegex(FuncWriteRegex, KindFileWrite, args...)
-}
-
-func newExecRegex(_ context.Context, args ...any) (*FileRegexPermission, error) {
-	return newFileRegex(FuncExecRegex, KindFileExec, args...)
-}
-
-func newFileGlob(name, op string, args ...any) (*FileRegexPermission, error) {
-	raw := registry.ConvertAnyArgs[string](args...)
-	if len(raw) == 0 {
-		return nil, fmt.Errorf("%s requires at least one glob argument", name)
-	}
-	regexArgs := make([]any, len(raw))
-	for i, s := range raw {
-		g, err := ParseFileGlob(s)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", name, err)
-		}
-		regexArgs[i] = g.Regex()
-	}
-	return newFileRegex(name, op, regexArgs...)
-}
-
-func newReadGlob(_ context.Context, args ...any) (*FileRegexPermission, error) {
-	return newFileGlob(FuncReadGlob, KindFileRead, args...)
-}
-
-func newWriteGlob(_ context.Context, args ...any) (*FileRegexPermission, error) {
-	return newFileGlob(FuncWriteGlob, KindFileWrite, args...)
-}
-
-func newExecGlob(_ context.Context, args ...any) (*FileRegexPermission, error) {
-	return newFileGlob(FuncExecGlob, KindFileExec, args...)
-}
-
 func init() {
-	Register(defaultRegistry, FuncAction, newActionPerm)
-	Register(defaultRegistry, FuncEnvAllow, newEnvAllow)
-	Register(defaultRegistry, FuncEnvRemove, newEnvRemove)
-	Register(defaultRegistry, FuncEnvSet, newEnvSet)
-	Register(defaultRegistry, FuncEnvFile, newEnvFile)
-	Register(defaultRegistry, FuncReadRegex, newReadRegex)
-	Register(defaultRegistry, FuncWriteRegex, newWriteRegex)
-	Register(defaultRegistry, FuncExecRegex, newExecRegex)
-	Register(defaultRegistry, FuncReadGlob, newReadGlob)
-	Register(defaultRegistry, FuncWriteGlob, newWriteGlob)
-	Register(defaultRegistry, FuncExecGlob, newExecGlob)
+	registerBuiltin(defaultRegistry, FuncEnvAllow, newEnvAllow)
+	registerBuiltin(defaultRegistry, FuncEnvRemove, newEnvRemove)
+	registerBuiltin(defaultRegistry, FuncEnvSet, newEnvSet)
+	registerBuiltin(defaultRegistry, FuncEnvFile, newEnvFile)
 }
