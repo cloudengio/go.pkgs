@@ -157,10 +157,10 @@ func (d *Decision) Allowed() bool {
 	return d.take(useAllowed) && d.allowed
 }
 
-// Expired reports whether any of Argv, Env, Allow, Deny or Permits has been
-// called, or KillSwitch has been activated, either of which leaves the
-// Decision unusable. Allowed, Action and Reason are informational and can
-// be always be called.
+// Expired reports whether the Decision is already expired — because it was
+// denied, any of Argv, Env, Allow, Deny or Permits has been called, or
+// KillSwitch has been activated — leaving its state-bearing methods unusable.
+// Allowed, Action and Reason are informational and can each still be called once.
 func (d *Decision) Expired() bool {
 	if d == nil || !grantsEnabled.Load() {
 		return true
@@ -404,7 +404,7 @@ func (comp *compiler) compileActions(ctx context.Context, specs []ActionSpec, wi
 			}
 		}
 		out = append(out, compiledAction{
-			name:    spec.Name,
+			name:    spec.NameOrMatch(),
 			matcher: matcher,
 			perms:   perms,
 		})
@@ -538,29 +538,21 @@ func resolveGlobCall(name string, args []string) (string, []string, error) {
 
 // CheckAction evaluates argv against the policy's deny actions and then its
 // allow actions, returning a Decision containing the requested argv, filtered
-// environment, and granted/denied Permission instances.
+// environment, and granted/denied Permission instances. Denied decisions
+// (including when KillSwitch is active) are returned already expired.
 func (p *Policy) CheckAction(ctx context.Context, argv, environ []string) (*Decision, error) {
 	if p == nil {
 		p = &Policy{}
 	}
 	if !grantsEnabled.Load() {
-		return &Decision{
-			allowed: false,
-			argv:    slices.Clone(argv),
-			reason:  reasonKillSwitch,
-		}, nil
+		return newDeniedDecision("", reasonKillSwitch), nil
 	}
 	if act, ok := matchActions(p.deny, argv); ok {
 		reason := "denied by a deny action"
 		if act.name != "" {
 			reason = fmt.Sprintf("denied by action %q", act.name)
 		}
-		return &Decision{
-			allowed: false,
-			action:  act.name,
-			argv:    slices.Clone(argv),
-			reason:  reason,
-		}, nil
+		return newDeniedDecision(act.name, reason), nil
 	}
 	if act, ok := matchActions(p.allow, argv); ok {
 		env, err := act.perms.filterEnv(ctx, environ)
@@ -576,11 +568,17 @@ func (p *Policy) CheckAction(ctx context.Context, argv, environ []string) (*Deci
 			deny:    slices.Clone(act.perms.deny),
 		}, nil
 	}
-	return &Decision{
+	return newDeniedDecision("", "no matching allow action"), nil
+}
+
+func newDeniedDecision(action, reason string) *Decision {
+	dec := &Decision{
 		allowed: false,
-		argv:    slices.Clone(argv),
-		reason:  "no matching allow action",
-	}, nil
+		action:  action,
+		reason:  reason,
+	}
+	dec.used.Store(useState)
+	return dec
 }
 
 func matchActions(actions []compiledAction, argv []string) (compiledAction, bool) {

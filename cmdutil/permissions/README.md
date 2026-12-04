@@ -666,10 +666,11 @@ Env returns a copy of the resolved environment for the command.
 ```go
 func (d *Decision) Expired() bool
 ```
-Expired reports whether any of Argv, Env, Allow, Deny or Permits has
-been called, or KillSwitch has been activated, either of which leaves the
-Decision unusable. Allowed, Action and Reason are informational and can be
-always be called.
+Expired reports whether the Decision is already expired — because it
+was denied, any of Argv, Env, Allow, Deny or Permits has been called, or
+KillSwitch has been activated — leaving its state-bearing methods unusable.
+Allowed, Action and Reason are informational and can each still be called
+once.
 
 
 ```go
@@ -1243,7 +1244,8 @@ func (p *Policy) CheckAction(ctx context.Context, argv, environ []string) (*Deci
 ```
 CheckAction evaluates argv against the policy's deny actions and then its
 allow actions, returning a Decision containing the requested argv, filtered
-environment, and granted/denied Permission instances.
+environment, and granted/denied Permission instances. Denied decisions
+(including when KillSwitch is active) are returned already expired.
 
 
 
@@ -1563,8 +1565,9 @@ the following order:
 
 Each method of a `Decision` can be called once only, in any order; a later call
 returns the zero value, or for `Permits` a denial, and `Expired` reports when
-`Argv`, `Env`, `Allow`, `Deny` or `Permits` has been used (`Allowed`, `Action`
-and `Reason` are informational). `KillSwitch` disables every `Decision` in the process, permanently.
+the decision is denied or `Argv`, `Env`, `Allow`, `Deny` or `Permits` has been
+used (`Allowed`, `Action` and `Reason` are informational). `KillSwitch` disables
+every `Decision` in the process, permanently.
 `Decision.Permits` answers one further request, such as an `ActionRequest`,
 `FileRequest` or `NetRequest`: any matching deny permission denies it, otherwise
 any matching allow permission permits it, and otherwise it is denied.

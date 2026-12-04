@@ -167,21 +167,21 @@ func TestPolicyCheckActionAndEnv(t *testing.T) {
 		"UNRELATED=ignored",
 	}
 
-	// Denied by actions.deny.
+	// Denied by actions.deny; returned already expired.
 	dec, err := pol.CheckAction(ctx, []string{"rm", "-rf", "/"}, hostEnv)
-	if err != nil || dec.Allowed() || !slices.Equal(dec.Argv(), []string{"rm", "-rf", "/"}) {
+	if err != nil || dec.Allowed() || !dec.Expired() {
 		t.Fatalf("unexpected rm -rf decision: %v, err=%v", dec, err)
 	}
 
-	// Denied by default when no allow matches.
+	// Denied by default when no allow matches; returned already expired.
 	dec, err = pol.CheckAction(ctx, []string{"ls", "/tmp"}, hostEnv)
-	if err != nil || dec.Allowed() {
-		t.Fatalf("expected unmatched ls /tmp to be denied: %v, err=%v", dec, err)
+	if err != nil || dec.Allowed() || !dec.Expired() {
+		t.Fatalf("expected unmatched ls /tmp to be denied and expired: %v, err=%v", dec, err)
 	}
 
 	// Allowed by structured {program, args} matcher (anonymous action).
 	dec, err = pol.CheckAction(ctx, []string{"ls", "-la"}, hostEnv)
-	if err != nil || !dec.Allowed() || dec.Action() != "" {
+	if err != nil || !dec.Allowed() || dec.Action() != "program: '^ls$'\nargs: ['^-la$']" {
 		t.Fatalf("expected anonymous ls -la to be allowed, got %v, err=%v", dec, err)
 	}
 
@@ -631,7 +631,7 @@ func TestUnnamedDenyReason(t *testing.T) {
 		t.Fatal(err)
 	}
 	dec, err := p.CheckAction(ctx, []string{"rm", "x"}, nil)
-	if err != nil || dec.Allowed() || strings.Contains(dec.Reason(), `""`) {
+	if err != nil || dec.Allowed() || dec.Action() != "^rm" || dec.Reason() != `denied by action "^rm"` {
 		t.Errorf("unexpected: %v, %v", dec, err)
 	}
 }
@@ -783,11 +783,17 @@ func TestDecisionReasonOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !denied.Expired() {
+		t.Error("denied decision must be returned already expired")
+	}
+	if denied.Argv() != nil || denied.Env() != nil || denied.Allow() != nil || denied.Deny() != nil {
+		t.Error("expired denied decision must return nil from state-bearing methods")
+	}
+	if ok, _, err := denied.Permits(ctx, permissions.EnvRequest{Name: "GOPATH"}); err != nil || ok {
+		t.Errorf("expired denied decision must deny Permits, got %v, %v", ok, err)
+	}
 	if denied.Reason() == "" || denied.Reason() != "" {
 		t.Error("Reason() must return a non-empty reason once and empty on the second call")
-	}
-	if denied.Expired() {
-		t.Error("using Reason on a denied decision must not expire it")
 	}
 }
 
