@@ -749,7 +749,7 @@ func TestDecisionEachMethodOnce(t *testing.T) {
 		if second {
 			t.Errorf("%v: the second call returned a value", name)
 		}
-		if want := name != "Action" && name != "Reason"; dec.Expired() != want {
+		if want := name != "Allowed" && name != "Action" && name != "Reason"; dec.Expired() != want {
 			t.Errorf("%v: Expired() = %v, want %v", name, dec.Expired(), want)
 		}
 	}
@@ -761,10 +761,11 @@ func TestDecisionEachMethodOnce(t *testing.T) {
 	if dec.Expired() {
 		t.Fatal("fresh decision must not be expired")
 	}
+	dec.Allowed()
 	dec.Action()
 	dec.Reason()
 	if dec.Expired() {
-		t.Error("using Action and Reason must not expire a decision")
+		t.Error("using Allowed, Action and Reason must not expire a decision")
 	}
 	dec.Argv()
 	if !dec.Expired() {

@@ -663,10 +663,10 @@ Env returns a copy of the resolved environment for the command.
 ```go
 func (d *Decision) Expired() bool
 ```
-Expired reports whether any of Allowed, Argv, Env, Allow, Deny or Permits
-has been called, or KillSwitch has been activated, either of which leaves
-the Decision unusable. Action and Reason are informational and do not expire
-it. Expired does not itself use the Decision.
+Expired reports whether any of Argv, Env, Allow, Deny or Permits has
+been called, or KillSwitch has been activated, either of which leaves the
+Decision unusable. Allowed, Action and Reason are informational and do not
+expire it. Expired does not itself use the Decision.
 
 
 ```go
@@ -1560,8 +1560,8 @@ the following order:
 
 Each method of a `Decision` can be called once only, in any order; a later call
 returns the zero value, or for `Permits` a denial, and `Expired` reports when
-`Allowed`, `Argv`, `Env`, `Allow`, `Deny` or `Permits` has been used (`Action` and
-`Reason` are informational). `KillSwitch` disables every `Decision` in the process, permanently.
+`Argv`, `Env`, `Allow`, `Deny` or `Permits` has been used (`Allowed`, `Action`
+and `Reason` are informational). `KillSwitch` disables every `Decision` in the process, permanently.
 `Decision.Permits` answers one further request, such as an `ActionRequest`,
 `FileRequest` or `NetRequest`: any matching deny permission denies it, otherwise
 any matching allow permission permits it, and otherwise it is denied.

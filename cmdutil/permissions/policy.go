@@ -113,9 +113,9 @@ const (
 	useDeny
 	usePermits
 	// useState are the methods that return what is needed to act on a decision,
-	// using any of them makes the decision unusable. Action and Reason are
-	// informational.
-	useState = useAllowed | useArgv | useEnv | useAllow | useDeny | usePermits
+	// using any of them makes the decision unusable. Allowed, Action and Reason
+	// are informational.
+	useState = useArgv | useEnv | useAllow | useDeny | usePermits
 )
 
 // Decision describes the outcome of Policy.CheckAction. It is opaque and
@@ -153,9 +153,10 @@ func (d *Decision) Allowed() bool {
 	return d.take(useAllowed) && d.allowed
 }
 
-// Expired reports whether any of Allowed, Argv, Env, Allow, Deny or Permits
-// has been called, or KillSwitch has been activated, either of which leaves the
-// Decision unusable. Action and Reason are informational and do not expire it.
+// Expired reports whether any of Argv, Env, Allow, Deny or Permits has been
+// called, or KillSwitch has been activated, either of which leaves the
+// Decision unusable. Allowed, Action and Reason are informational and do not
+// expire it.
 // Expired does not itself use the Decision.
 func (d *Decision) Expired() bool {
 	if d == nil || !grantsEnabled.Load() {
