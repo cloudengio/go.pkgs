@@ -248,8 +248,8 @@ func newEnvFile(ctx context.Context, args ...any) (*EnvFilePermission, error) {
 }
 
 func init() {
-	Register(defaultRegistry, FuncEnvAllow, newEnvAllow)
-	Register(defaultRegistry, FuncEnvRemove, newEnvRemove)
-	Register(defaultRegistry, FuncEnvSet, newEnvSet)
-	Register(defaultRegistry, FuncEnvFile, newEnvFile)
+	registerBuiltin(defaultRegistry, FuncEnvAllow, newEnvAllow)
+	registerBuiltin(defaultRegistry, FuncEnvRemove, newEnvRemove)
+	registerBuiltin(defaultRegistry, FuncEnvSet, newEnvSet)
+	registerBuiltin(defaultRegistry, FuncEnvFile, newEnvFile)
 }

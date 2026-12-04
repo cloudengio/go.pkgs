@@ -6,6 +6,7 @@ package permissions
 
 import (
 	"context"
+	"fmt"
 
 	"cloudeng.io/cmdutil/registry"
 )
@@ -41,8 +42,16 @@ func DefaultRegistry() *Registry {
 }
 
 // Register adapts a factory returning concrete type T (constrained to
-// implement Permission) and registers it into r under key.
+// implement Permission) and registers it into r under key. It panics if key
+// is a reserved function (see ReservedFuncs).
 func Register[T Permission](r *Registry, key string, factory registry.New[T]) {
+	if isReserved(key) {
+		panic(fmt.Sprintf("permissions: cannot register reserved function %q", key))
+	}
+	registerBuiltin(r, key, factory)
+}
+
+func registerBuiltin[T Permission](r *Registry, key string, factory registry.New[T]) {
 	r.Register(key, func(ctx context.Context, args ...any) (Permission, error) {
 		return factory(ctx, args...)
 	})
@@ -90,6 +99,9 @@ func lookupFactory(key string, regs []*Registry) PermissionFactory {
 			continue
 		}
 		if f := r.Get(key); f != nil {
+			if isReserved(key) {
+				return defaultRegistry.Get(key)
+			}
 			return f
 		}
 	}

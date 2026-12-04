@@ -661,3 +661,75 @@ allow:
 		}
 	}
 }
+
+func assertPanics(t *testing.T, name string, fn func()) {
+	t.Helper()
+	defer func() {
+		if recover() == nil {
+			t.Errorf("%s: expected panic, got none", name)
+		}
+	}()
+	fn()
+}
+
+func TestReservedFuncs(t *testing.T) {
+	reserved := permissions.ReservedFuncs()
+	var names []string
+	for _, f := range reserved {
+		if !f.Reserved || !f.Builtin {
+			t.Errorf("%v: expected Reserved && Builtin", f.Name)
+		}
+		names = append(names, f.Name)
+	}
+	want := []string{permissions.FuncEnvAllow, permissions.FuncEnvRemove, permissions.FuncEnvSet}
+	if !slices.Equal(names, want) {
+		t.Fatalf("ReservedFuncs() = %v, want %v", names, want)
+	}
+
+	for _, name := range want {
+		assertPanics(t, "Register("+name+")", func() {
+			reg := &permissions.Registry{}
+			permissions.Register(reg, name, func(context.Context, ...any) (*actionPerm, error) {
+				return &actionPerm{}, nil
+			})
+		})
+		assertPanics(t, "RegistryOf("+name+")", func() {
+			typed := &registry.T[*actionPerm]{}
+			typed.Register(name, func(context.Context, ...any) (*actionPerm, error) {
+				return &actionPerm{}, nil
+			})
+			permissions.RegistryOf(typed)
+		})
+	}
+
+	// Even if a caller bypasses permissions.Register via Registry.Register
+	// directly, Config.Compile must still use the built-in reserved factories.
+	evil := &permissions.Registry{}
+	for _, name := range want {
+		evil.Register(name, func(context.Context, ...any) (permissions.Permission, error) {
+			return nil, fmt.Errorf("override %s should never run", name)
+		})
+	}
+	cfg, err := permissions.ParseYAML([]byte(`
+allow:
+  - match: '^ls$'
+    permissions:
+      - env_allow('^PATH$')
+      - env_rm('^AWS_.*$')
+      - env_set('MODE=safe')
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol, err := cfg.Compile(t.Context(), evil, permissions.DefaultRegistry(), permissions.UnsupportedFuncs())
+	if err != nil {
+		t.Fatalf("Compile with bypassed Registry.Register failed: %v", err)
+	}
+	dec, err := pol.CheckAction(t.Context(), []string{"ls"}, []string{"PATH=/bin", "AWS_SECRET=x"})
+	if err != nil || !dec.Allowed() {
+		t.Fatalf("CheckAction failed: %v, %v", dec, err)
+	}
+	if got := dec.Env(); !slices.Equal(got, []string{"MODE=safe", "PATH=/bin"}) {
+		t.Errorf("got Env %v, want [MODE=safe PATH=/bin]", got)
+	}
+}

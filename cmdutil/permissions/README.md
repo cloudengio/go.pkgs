@@ -216,9 +216,9 @@ cannot parse.
 EssentialFuncs = []EssentialFunc{
 	{Name: FuncAction, Kind: KindAction, Group: GroupAction},
 
-	{Name: FuncEnvAllow, Kind: KindEnv, Group: GroupEnv, Builtin: true},
-	{Name: FuncEnvRemove, Kind: KindEnv, Group: GroupEnv, Builtin: true},
-	{Name: FuncEnvSet, Kind: KindEnv, Group: GroupEnv, Builtin: true},
+	{Name: FuncEnvAllow, Kind: KindEnv, Group: GroupEnv, Builtin: true, Reserved: true},
+	{Name: FuncEnvRemove, Kind: KindEnv, Group: GroupEnv, Builtin: true, Reserved: true},
+	{Name: FuncEnvSet, Kind: KindEnv, Group: GroupEnv, Builtin: true, Reserved: true},
 	{Name: FuncEnvFile, Kind: KindEnv, Group: GroupEnv, Builtin: true},
 
 	{Name: FuncReadRegex, Kind: KindFileRead, Group: GroupFile, Regex: true},
@@ -332,7 +332,8 @@ Of returns every Permission in perms that implements or has concrete type T.
 func Register[T Permission](r *Registry, key string, factory registry.New[T])
 ```
 Register adapts a factory returning concrete type T (constrained to
-implement Permission) and registers it into r under key.
+implement Permission) and registers it into r under key. It panics if key is
+a reserved function (see ReservedFuncs).
 
 ### Func VerifyEssentialFuncs
 ```go
@@ -840,6 +841,9 @@ type EssentialFunc struct {
 	// Builtin reports whether this package provides the function itself, via
 	// DefaultRegistry, rather than leaving it to a platform implementation.
 	Builtin bool
+	// Reserved reports whether this function is reserved by this package and
+	// cannot be overridden by an external registry.
+	Reserved bool
 	// Regex reports whether each argument is a regular expression (parsed via
 	// ParseFileRegex).
 	Regex bool
@@ -866,6 +870,13 @@ func FileFuncs() []EssentialFunc
 FileFuncs returns the essential filesystem permission functions. See
 EssentialFuncs for the contract they are part of, and FileRequest for what
 the permissions they compile are asked.
+
+
+```go
+func ReservedFuncs() []EssentialFunc
+```
+ReservedFuncs returns the subset of EssentialFuncs that are reserved by this
+package and cannot be overridden by external registries.
 
 
 
