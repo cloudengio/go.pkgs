@@ -708,7 +708,7 @@ allow:
 }
 
 // TestDecisionEachMethodOnce verifies that every method of a Decision answers
-// once, in any order, and that Expired reports when none remain.
+// once, in any order, and that Expired reports once a state-bearing method is used.
 func TestDecisionEachMethodOnce(t *testing.T) {
 	ctx := t.Context()
 	pol := mustCompileTestPolicy(t)
@@ -749,8 +749,8 @@ func TestDecisionEachMethodOnce(t *testing.T) {
 		if second {
 			t.Errorf("%v: the second call returned a value", name)
 		}
-		if dec.Expired() {
-			t.Errorf("%v: expired after one method was used", name)
+		if want := name != "Action" && name != "Reason"; dec.Expired() != want {
+			t.Errorf("%v: Expired() = %v, want %v", name, dec.Expired(), want)
 		}
 	}
 
@@ -761,11 +761,14 @@ func TestDecisionEachMethodOnce(t *testing.T) {
 	if dec.Expired() {
 		t.Fatal("fresh decision must not be expired")
 	}
-	for _, call := range methods {
-		call(dec)
+	dec.Action()
+	dec.Reason()
+	if dec.Expired() {
+		t.Error("using Action and Reason must not expire a decision")
 	}
+	dec.Argv()
 	if !dec.Expired() {
-		t.Error("a decision with every method used must be expired")
+		t.Error("using Argv must expire a decision")
 	}
 	if !((*permissions.Decision)(nil)).Expired() {
 		t.Fatal("nil Decision must report Expired() == true")

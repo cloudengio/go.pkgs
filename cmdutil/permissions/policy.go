@@ -112,7 +112,10 @@ const (
 	useAllow
 	useDeny
 	usePermits
-	useAll = usePermits<<1 - 1
+	// useState are the methods that return what is needed to act on a decision,
+	// using any of them makes the decision unusable. Action and Reason are
+	// informational.
+	useState = useAllowed | useArgv | useEnv | useAllow | useDeny | usePermits
 )
 
 // Decision describes the outcome of Policy.CheckAction. It is opaque and
@@ -120,7 +123,7 @@ const (
 // once and only once: a later call returns the zero value, or for Permits a
 // denial. This stops a decision from being consulted again, or passed on to
 // code that was not meant to act on it, once it has been acted upon. Use
-// Expired to find out whether any of it remains.
+// Expired to find out whether it can still be acted upon.
 //
 // A Decision is also disabled by KillSwitch, which is process-wide and cannot
 // be undone.
@@ -150,13 +153,15 @@ func (d *Decision) Allowed() bool {
 	return d.take(useAllowed) && d.allowed
 }
 
-// Expired reports whether every method of the Decision has been used, or
-// KillSwitch has been activated. It does not itself use the Decision.
+// Expired reports whether any of Allowed, Argv, Env, Allow, Deny or Permits
+// has been called, or KillSwitch has been activated, either of which leaves the
+// Decision unusable. Action and Reason are informational and do not expire it.
+// Expired does not itself use the Decision.
 func (d *Decision) Expired() bool {
 	if d == nil || !grantsEnabled.Load() {
 		return true
 	}
-	return d.used.Load()&useAll == useAll
+	return d.used.Load()&useState != 0
 }
 
 // Action returns the matched action name, if any.

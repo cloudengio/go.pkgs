@@ -615,7 +615,7 @@ non-copyable, and each of its methods, other than Expired, may be called
 once and only once: a later call returns the zero value, or for Permits
 a denial. This stops a decision from being consulted again, or passed on
 to code that was not meant to act on it, once it has been acted upon.
-Use Expired to find out whether any of it remains.
+Use Expired to find out whether it can still be acted upon.
 
 A Decision is also disabled by KillSwitch, which is process-wide and cannot
 be undone.
@@ -663,8 +663,10 @@ Env returns a copy of the resolved environment for the command.
 ```go
 func (d *Decision) Expired() bool
 ```
-Expired reports whether every method of the Decision has been used,
-or KillSwitch has been activated. It does not itself use the Decision.
+Expired reports whether any of Allowed, Argv, Env, Allow, Deny or Permits
+has been called, or KillSwitch has been activated, either of which leaves
+the Decision unusable. Action and Reason are informational and do not expire
+it. Expired does not itself use the Decision.
 
 
 ```go
@@ -1558,7 +1560,8 @@ the following order:
 
 Each method of a `Decision` can be called once only, in any order; a later call
 returns the zero value, or for `Permits` a denial, and `Expired` reports when
-none remain. `KillSwitch` disables every `Decision` in the process, permanently.
+`Allowed`, `Argv`, `Env`, `Allow`, `Deny` or `Permits` has been used (`Action` and
+`Reason` are informational). `KillSwitch` disables every `Decision` in the process, permanently.
 `Decision.Permits` answers one further request, such as an `ActionRequest`,
 `FileRequest` or `NetRequest`: any matching deny permission denies it, otherwise
 any matching allow permission permits it, and otherwise it is denied.
