@@ -27,7 +27,9 @@ import (
 // honest choice; TestFileRequestKind and the tests beside it use an
 // implementation instead.
 func compile(ctx context.Context, cfg *permissions.Config, regs ...*permissions.Registry) (*permissions.Policy, error) {
-	regs = append(regs, permissions.DefaultRegistry(), permissions.UnsupportedFuncs())
+	actionReg := &permissions.Registry{}
+	permissions.Register(actionReg, permissions.FuncAction, newTestActionPerm)
+	regs = append(regs, permissions.DefaultRegistry(), actionReg, permissions.UnsupportedFuncs())
 	return cfg.Compile(ctx, regs...)
 }
 

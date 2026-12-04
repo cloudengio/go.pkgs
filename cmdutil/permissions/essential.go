@@ -30,10 +30,9 @@ var (
 // write_regex would accept configurations whose writes it was never going to
 // confine.
 //
-// GroupAction and GroupEnv are implemented by this package, and are listed
-// among the essentials so that a program which compiles a configuration
-// without DefaultRegistry is told so rather than reporting the standard
-// functions as unknown.
+// GroupEnv is implemented by this package, and is listed among the essentials
+// so that a program which compiles a configuration without DefaultRegistry is
+// told so rather than reporting the standard functions as unknown.
 const (
 	// GroupAction is the function by which one action invokes another.
 	GroupAction = "action"
@@ -95,16 +94,16 @@ type EssentialFunc struct {
 // makes "must provide" checkable in an implementation's own tests; see
 // VerifyEssentialFuncs.
 var EssentialFuncs = []EssentialFunc{
-	{Name: FuncAction, Kind: KindAction, Group: GroupAction, Builtin: true},
+	{Name: FuncAction, Kind: KindAction, Group: GroupAction},
 
 	{Name: FuncEnvAllow, Kind: KindEnv, Group: GroupEnv, Builtin: true},
 	{Name: FuncEnvRemove, Kind: KindEnv, Group: GroupEnv, Builtin: true},
 	{Name: FuncEnvSet, Kind: KindEnv, Group: GroupEnv, Builtin: true},
 	{Name: FuncEnvFile, Kind: KindEnv, Group: GroupEnv, Builtin: true},
 
-	{Name: FuncReadRegex, Kind: KindFileRead, Group: GroupFile, Builtin: true, Regex: true},
-	{Name: FuncWriteRegex, Kind: KindFileWrite, Group: GroupFile, Builtin: true, Regex: true},
-	{Name: FuncExecRegex, Kind: KindFileExec, Group: GroupFile, Builtin: true, Regex: true},
+	{Name: FuncReadRegex, Kind: KindFileRead, Group: GroupFile, Regex: true},
+	{Name: FuncWriteRegex, Kind: KindFileWrite, Group: GroupFile, Regex: true},
+	{Name: FuncExecRegex, Kind: KindFileExec, Group: GroupFile, Regex: true},
 
 	{Name: FuncNetConnect, Kind: KindNetConnect, Group: GroupNet},
 

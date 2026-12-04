@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -17,23 +18,27 @@ import (
 )
 
 // filePerm is the smallest thing that can stand in for a platform's
-// filesystem permission: it records the kind it was registered under and
-// matches a path by prefix.
+// filePerm stands in for a platform implementation's filesystem permission:
+// it records the kind it was registered under and matches paths against
+// compiled FileRegex rules.
 type filePerm struct {
-	op    string
-	paths []string
+	op       string
+	patterns []string
+	regexes  []permissions.FileRegex
 }
 
 func (p *filePerm) Kind() string { return p.op }
+
+func (p *filePerm) Patterns() []string { return slices.Clone(p.patterns) }
 
 func (p *filePerm) Match(_ context.Context, req permissions.Request) (bool, string, error) {
 	r, ok := req.(permissions.FileRequest)
 	if !ok || r.Op != p.op {
 		return false, "", nil
 	}
-	for _, path := range p.paths {
-		if r.Path == path {
-			return true, path, nil
+	for i, re := range p.regexes {
+		if re.Matches(r.Path) {
+			return true, p.patterns[i], nil
 		}
 	}
 	return false, "", nil
@@ -76,10 +81,52 @@ func (p *netPerm) Match(_ context.Context, req permissions.Request) (bool, strin
 	return false, "", nil
 }
 
+// actionPerm stands in for a platform implementation's action permission.
+type actionPerm struct {
+	patterns []string
+	re       []*regexp.Regexp
+}
+
+func (*actionPerm) Kind() string { return permissions.KindAction }
+
+func (p *actionPerm) Match(_ context.Context, req permissions.Request) (bool, string, error) {
+	r, ok := req.(permissions.ActionRequest)
+	if !ok {
+		return false, "", nil
+	}
+	for i, re := range p.re {
+		if (r.Name != "" && re.MatchString(r.Name)) ||
+			(len(r.Argv) > 0 && re.MatchString(strings.Join(r.Argv, " "))) {
+			return true, p.patterns[i], nil
+		}
+	}
+	return false, "", nil
+}
+
+func newTestActionPerm(_ context.Context, args ...any) (*actionPerm, error) {
+	patterns := registry.ConvertAnyArgs[string](args...)
+	if len(patterns) == 0 {
+		return nil, fmt.Errorf("action requires at least one regex argument")
+	}
+	re := make([]*regexp.Regexp, len(patterns))
+	for i, s := range patterns {
+		if s == "" {
+			return nil, fmt.Errorf("action: empty regex")
+		}
+		c, err := regexp.Compile(s)
+		if err != nil {
+			return nil, fmt.Errorf("action: %w", err)
+		}
+		re[i] = c
+	}
+	return &actionPerm{patterns: patterns, re: re}, nil
+}
+
 // testRegistry registers every essential function this package does not
 // implement itself, which is what a platform implementation is required to do.
 func testRegistry() *permissions.Registry {
 	reg := &permissions.Registry{}
+	permissions.Register(reg, permissions.FuncAction, newTestActionPerm)
 	for _, f := range permissions.FileFuncs() {
 		if f.Builtin {
 			continue
@@ -87,9 +134,22 @@ func testRegistry() *permissions.Registry {
 		op := f.Kind
 		permissions.Register(reg, f.Name,
 			func(_ context.Context, args ...any) (*filePerm, error) {
+				patterns := registry.ConvertAnyArgs[string](args...)
+				if len(patterns) == 0 {
+					return nil, fmt.Errorf("%s requires at least one regex argument", f.Name)
+				}
+				regexes := make([]permissions.FileRegex, len(patterns))
+				for i, s := range patterns {
+					re, err := permissions.ParseFileRegex(s)
+					if err != nil {
+						return nil, err
+					}
+					regexes[i] = re
+				}
 				return &filePerm{
-					op:    op,
-					paths: registry.ConvertAnyArgs[string](args...),
+					op:       op,
+					patterns: patterns,
+					regexes:  regexes,
 				}, nil
 			})
 	}
@@ -430,9 +490,27 @@ allow:
 // refusal informative.
 func TestUnsupportedFuncsByGroup(t *testing.T) {
 	ctx := context.Background()
+	fileReg := &permissions.Registry{}
+	for _, f := range permissions.FileFuncs() {
+		op := f.Kind
+		permissions.Register(fileReg, f.Name,
+			func(_ context.Context, args ...any) (*filePerm, error) {
+				patterns := registry.ConvertAnyArgs[string](args...)
+				regexes := make([]permissions.FileRegex, len(patterns))
+				for i, s := range patterns {
+					re, err := permissions.ParseFileRegex(s)
+					if err != nil {
+						return nil, err
+					}
+					regexes[i] = re
+				}
+				return &filePerm{op: op, patterns: patterns, regexes: regexes}, nil
+			})
+	}
 	regs := []*permissions.Registry{
 		permissions.DefaultRegistry(),
-		permissions.UnsupportedFuncs(permissions.GroupNet, permissions.GroupSignal),
+		fileReg,
+		permissions.UnsupportedFuncs(permissions.GroupAction, permissions.GroupNet, permissions.GroupSignal),
 	}
 
 	for _, tc := range []struct {
@@ -557,10 +635,10 @@ allow:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := len(permissions.AllowOf[*permissions.FileRegexPermission](dec)), 1; got != want {
+	if got, want := len(permissions.AllowOf[*filePerm](dec)), 1; got != want {
 		t.Errorf("granted permissions: got %v, want %v", got, want)
 	}
-	withheld := permissions.DenyOf[*permissions.FileRegexPermission](dec)
+	withheld := permissions.DenyOf[*filePerm](dec)
 	if got, want := len(withheld), 1; got != want {
 		t.Fatalf("withheld permissions: got %v, want %v", got, want)
 	}

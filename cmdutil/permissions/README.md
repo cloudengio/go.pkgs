@@ -30,11 +30,10 @@ const (
 	FuncEnvFile   = "env_file"
 )
 ```
-The canonical names of the permission functions this package implements
-itself, which DefaultRegistry provides. They are part of the essential
-vocabulary like the rest, so that a program compiling a configuration
-without DefaultRegistry is told which functions it is missing rather than
-reporting them as unknown when a configuration uses one. See EssentialFuncs.
+The canonical names of the essential action and environment permission
+functions. FuncEnv* are implemented by this package and provided by
+DefaultRegistry; FuncAction is part of the essential vocabulary implemented
+externally. See EssentialFuncs.
 
 ### GroupAction, GroupEnv, GroupFile, GroupNet, GroupSignal
 ```go
@@ -57,10 +56,9 @@ declines as a whole: an implementation that enforced read_regex but not
 write_regex would accept configurations whose writes it was never going to
 confine.
 
-GroupAction and GroupEnv are implemented by this package, and are listed
-among the essentials so that a program which compiles a configuration
-without DefaultRegistry is told so rather than reporting the standard
-functions as unknown.
+GroupEnv is implemented by this package, and is listed among the essentials
+so that a program which compiles a configuration without DefaultRegistry is
+told so rather than reporting the standard functions as unknown.
 
 ### KindFileRead, KindFileWrite, KindFileExec
 ```go
@@ -216,16 +214,16 @@ cannot parse.
 ### EssentialFuncs
 ```go
 EssentialFuncs = []EssentialFunc{
-	{Name: FuncAction, Kind: KindAction, Group: GroupAction, Builtin: true},
+	{Name: FuncAction, Kind: KindAction, Group: GroupAction},
 
 	{Name: FuncEnvAllow, Kind: KindEnv, Group: GroupEnv, Builtin: true},
 	{Name: FuncEnvRemove, Kind: KindEnv, Group: GroupEnv, Builtin: true},
 	{Name: FuncEnvSet, Kind: KindEnv, Group: GroupEnv, Builtin: true},
 	{Name: FuncEnvFile, Kind: KindEnv, Group: GroupEnv, Builtin: true},
 
-	{Name: FuncReadRegex, Kind: KindFileRead, Group: GroupFile, Builtin: true, Regex: true},
-	{Name: FuncWriteRegex, Kind: KindFileWrite, Group: GroupFile, Builtin: true, Regex: true},
-	{Name: FuncExecRegex, Kind: KindFileExec, Group: GroupFile, Builtin: true, Regex: true},
+	{Name: FuncReadRegex, Kind: KindFileRead, Group: GroupFile, Regex: true},
+	{Name: FuncWriteRegex, Kind: KindFileWrite, Group: GroupFile, Regex: true},
+	{Name: FuncExecRegex, Kind: KindFileExec, Group: GroupFile, Regex: true},
 
 	{Name: FuncNetConnect, Kind: KindNetConnect, Group: GroupNet},
 
@@ -398,45 +396,6 @@ func (m *ActionMatch) UnmarshalYAML(value *yaml.Node) error
 ```
 UnmarshalYAML decodes either a scalar regex string or a structured {command
 | program, args} mapping.
-
-
-
-
-### Type ActionPermission
-```go
-type ActionPermission struct {
-	// contains filtered or unexported fields
-}
-```
-ActionPermission matches ActionRequest command lines or action names.
-As for all regular expression permissions, patterns are unanchored searches:
-use ^ and $ to match whole names. Empty patterns are rejected.
-
-### Methods
-
-```go
-func (*ActionPermission) Kind() string
-```
-Kind returns KindAction.
-
-
-```go
-func (p *ActionPermission) Match(_ context.Context, req Request) (bool, string, error)
-```
-Match reports whether req.Name or strings.Join(req.Argv, " ") matches any
-configured regex.
-
-
-```go
-func (r ActionPermission) Patterns() []string
-```
-Patterns returns a copy of the configured regular expression strings.
-
-
-```go
-func (r ActionPermission) Regexps() []*regexp.Regexp
-```
-Regexps returns a copy of the compiled regular expressions.
 
 
 
@@ -1026,44 +985,6 @@ anchored at both ends.
 func (r FileRegex) String() string
 ```
 String returns the original regular expression string.
-
-
-
-
-### Type FileRegexPermission
-```go
-type FileRegexPermission struct {
-	// contains filtered or unexported fields
-}
-```
-FileRegexPermission matches FileRequest paths (for KindFileRead or
-KindFileWrite) against compiled regular expressions.
-
-### Methods
-
-```go
-func (p *FileRegexPermission) Kind() string
-```
-Kind returns the file operation kind (KindFileRead or KindFileWrite).
-
-
-```go
-func (p *FileRegexPermission) Match(_ context.Context, req Request) (bool, string, error)
-```
-Match reports whether filepath.Clean(req.Path) matches any configured regex
-when req is a FileRequest with matching Op.
-
-
-```go
-func (r FileRegexPermission) Patterns() []string
-```
-Patterns returns a copy of the configured regular expression strings.
-
-
-```go
-func (r FileRegexPermission) Regexps() []*regexp.Regexp
-```
-Regexps returns a copy of the compiled regular expressions.
 
 
 
