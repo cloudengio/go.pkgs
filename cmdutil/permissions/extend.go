@@ -5,7 +5,6 @@
 package permissions
 
 import (
-	"maps"
 	"slices"
 	"strings"
 )
@@ -23,6 +22,8 @@ func DenyExpr(name string, args ...string) string {
 	return formatExpr(true, name, args...)
 }
 
+var quoteReplacer = strings.NewReplacer(`\`, `\\`, `'`, `\'`)
+
 func formatExpr(deny bool, name string, args ...string) string {
 	var b strings.Builder
 	if deny {
@@ -35,15 +36,7 @@ func formatExpr(deny bool, name string, args ...string) string {
 			b.WriteString(", ")
 		}
 		b.WriteByte('\'')
-		for j := 0; j < len(a); j++ {
-			switch a[j] {
-			case '\\', '\'':
-				b.WriteByte('\\')
-				b.WriteByte(a[j])
-			default:
-				b.WriteByte(a[j])
-			}
-		}
+		b.WriteString(quoteReplacer.Replace(a))
 		b.WriteByte('\'')
 	}
 	b.WriteByte(')')
@@ -90,14 +83,14 @@ func (c *Config) AddPermission(name string, exprs ...string) {
 	c.Permissions[name] = append(c.Permissions[name], exprs...)
 }
 
-// AddAllow appends one or more allow ActionSpecs to c.Allow.
+// AddAllow appends copies of one or more allow ActionSpecs to c.Allow.
 func (c *Config) AddAllow(actions ...ActionSpec) {
-	c.Allow = append(c.Allow, actions...)
+	c.Allow = append(c.Allow, cloneActionSpecs(actions)...)
 }
 
-// AddDeny appends one or more deny ActionSpecs to c.Deny.
+// AddDeny appends copies of one or more deny ActionSpecs to c.Deny.
 func (c *Config) AddDeny(actions ...ActionSpec) {
-	c.Deny = append(c.Deny, actions...)
+	c.Deny = append(c.Deny, cloneActionSpecs(actions)...)
 }
 
 // AddAllowPermission appends exprs to the Permissions of every action in
@@ -126,7 +119,7 @@ func (c *Config) MergePermissions(src map[string][]string) {
 	if c.Permissions == nil {
 		c.Permissions = make(map[string][]string, len(src))
 	}
-	for k := range maps.Keys(src) {
-		c.Permissions[k] = append(c.Permissions[k], src[k]...)
+	for k, v := range src {
+		c.Permissions[k] = append(c.Permissions[k], v...)
 	}
 }

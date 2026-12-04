@@ -37,13 +37,18 @@ type ActionSpec struct {
 	Permissions []string    `yaml:"permissions,omitempty" json:"permissions,omitempty"`
 }
 
-// NameOrMatch returns s.Name if non-empty, or s.Match.Raw for anonymous
-// actions.
+// NameOrMatch returns s.Name if non-empty, or the text of the match for
+// anonymous actions.
 func (s ActionSpec) NameOrMatch() string {
-	if s.Name != "" {
+	switch {
+	case s.Name != "":
 		return s.Name
+	case s.Match.Raw != "":
+		return s.Match.Raw
+	case s.Match.Command != "":
+		return s.Match.Command
 	}
-	return s.Match.Raw
+	return s.Match.Program
 }
 
 // ActionMatch specifies how a command line (argv) is matched, either via a

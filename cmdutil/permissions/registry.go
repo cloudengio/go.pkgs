@@ -71,12 +71,15 @@ func Of[T any](perms []Permission) []T {
 	return out
 }
 
-// AllowOf returns all allow permissions on d matching type T.
+// AllowOf returns all allow permissions on d matching type T. It uses d.Allow,
+// and so can be called once for a Decision: to extract several types, call
+// Of on the result of Allow.
 func AllowOf[T any](d *Decision) []T {
 	return Of[T](d.Allow())
 }
 
-// DenyOf returns all deny permissions on d matching type T.
+// DenyOf returns all deny permissions on d matching type T. It uses d.Deny, and
+// so can be called once for a Decision.
 func DenyOf[T any](d *Decision) []T {
 	return Of[T](d.Deny())
 }

@@ -203,6 +203,21 @@ func TestPolicyCheckActionAndEnv(t *testing.T) {
 	}
 }
 
+// permitsFresh evaluates req against a new Decision for argv, since a Decision
+// answers one request only.
+func permitsFresh(t *testing.T, pol *permissions.Policy, argv []string, req permissions.Request) (bool, string) {
+	t.Helper()
+	dec, err := pol.CheckAction(t.Context(), argv, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed, reason, err := dec.Permits(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return allowed, reason
+}
+
 func TestPolicyCheckPermissions(t *testing.T) {
 	ctx := t.Context()
 	pol := mustCompileTestPolicy(t)
@@ -221,10 +236,7 @@ func TestPolicyCheckPermissions(t *testing.T) {
 		{permissions.EnvRequest{Name: "GOPATH"}, true},
 		{permissions.EnvRequest{Name: "AWS_SECRET"}, false},
 	} {
-		allowed, reason, err := dec.Permits(ctx, tc.req)
-		if err != nil {
-			t.Fatal(err)
-		}
+		allowed, reason := permitsFresh(t, pol, []string{"mytool", "inspect", "/workspace"}, tc.req)
 		if allowed != tc.want {
 			t.Errorf("Permits(%#v) = %v, want %v (reason: %s)", tc.req, allowed, tc.want, reason)
 		}
@@ -695,50 +707,88 @@ allow:
 	}
 }
 
-func TestDecisionSingleUseAllowedFirst(t *testing.T) {
+// TestDecisionEachMethodOnce verifies that every method of a Decision answers
+// once, in any order, and that Expired reports when none remain.
+func TestDecisionEachMethodOnce(t *testing.T) {
 	ctx := t.Context()
 	pol := mustCompileTestPolicy(t)
+	argv := []string{"mytool", "inspect", "/workspace"}
+	req := permissions.EnvRequest{Name: "GOPATH"}
 
-	dec, err := pol.CheckAction(ctx, []string{"mytool", "inspect", "/workspace"}, nil)
+	methods := map[string]func(d *permissions.Decision) (first, second bool){
+		"Allowed": func(d *permissions.Decision) (bool, bool) { return d.Allowed(), d.Allowed() },
+		"Action":  func(d *permissions.Decision) (bool, bool) { return d.Action() != "", d.Action() != "" },
+		"Argv":    func(d *permissions.Decision) (bool, bool) { return d.Argv() != nil, d.Argv() != nil },
+		"Env":     func(d *permissions.Decision) (bool, bool) { return d.Env() != nil, d.Env() != nil },
+		"Reason": func(d *permissions.Decision) (bool, bool) {
+			return d.Reason() != "", d.Reason() != ""
+		},
+		"Allow": func(d *permissions.Decision) (bool, bool) { return d.Allow() != nil, d.Allow() != nil },
+		"Deny":  func(d *permissions.Decision) (bool, bool) { return d.Deny() != nil, d.Deny() != nil },
+		"Permits": func(d *permissions.Decision) (bool, bool) {
+			a, _, _ := d.Permits(ctx, req)
+			b, _, _ := d.Permits(ctx, req)
+			return a, b
+		},
+	}
+	// Reason and Action are empty for an allowed action that has no name or
+	// reason, so only the methods that return something for this decision are
+	// asserted to do so the first time.
+	mustReturn := map[string]bool{
+		"Allowed": true, "Argv": true, "Env": true, "Allow": true, "Deny": true, "Permits": true,
+	}
+	for name, call := range methods {
+		dec, err := pol.CheckAction(ctx, argv, []string{"GOPATH=/go"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, second := call(dec)
+		if mustReturn[name] && !first {
+			t.Errorf("%v: the first call returned nothing", name)
+		}
+		if second {
+			t.Errorf("%v: the second call returned a value", name)
+		}
+		if dec.Expired() {
+			t.Errorf("%v: expired after one method was used", name)
+		}
+	}
+
+	dec, err := pol.CheckAction(ctx, argv, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if dec.Expired() {
 		t.Fatal("fresh decision must not be expired")
 	}
-	if !dec.Allowed() || !dec.Expired() || dec.Allowed() {
-		t.Fatal("Allowed() must succeed once, mark expired, and return false on second call")
+	for _, call := range methods {
+		call(dec)
 	}
-	if got := dec.Allow(); len(got) == 0 {
-		t.Fatal("first Allow() call must still return permissions")
-	}
-	if got := dec.Allow(); got != nil {
-		t.Fatalf("second Allow() call must return nil, got %v", got)
+	if !dec.Expired() {
+		t.Error("a decision with every method used must be expired")
 	}
 	if !((*permissions.Decision)(nil)).Expired() {
 		t.Fatal("nil Decision must report Expired() == true")
 	}
 }
 
-func TestDecisionSingleUseAllowFirst(t *testing.T) {
+// TestDecisionAllowOfOnce verifies that AllowOf and DenyOf consume the
+// permissions of the Decision, as they are obtained through Allow and Deny.
+func TestDecisionAllowOfOnce(t *testing.T) {
 	ctx := t.Context()
 	pol := mustCompileTestPolicy(t)
-
 	dec, err := pol.CheckAction(ctx, []string{"mytool", "inspect", "/workspace"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dec.Expired() {
-		t.Fatal("fresh decision must not be expired")
+	if got := permissions.AllowOf[*permissions.EnvAllowPermission](dec); len(got) == 0 {
+		t.Fatal("first AllowOf returned nothing")
 	}
-	if got := dec.Allow(); len(got) == 0 {
-		t.Fatal("first Allow() call must return permissions")
+	if got := permissions.AllowOf[*permissions.EnvAllowPermission](dec); len(got) != 0 {
+		t.Errorf("second AllowOf returned %v", got)
 	}
-	if !dec.Expired() || dec.Allow() != nil {
-		t.Fatal("Allow() must mark expired and return nil on second call")
-	}
-	if !dec.Allowed() || dec.Allowed() {
-		t.Fatal("Allowed() must succeed once and return false on second call")
+	if got := permissions.DenyOf[*permissions.EnvRemovePermission](dec); len(got) == 0 {
+		t.Fatal("first DenyOf returned nothing")
 	}
 }
 
@@ -805,6 +855,44 @@ allow:
 		}
 		if got.NameOrMatch() != w.nameOrMatch {
 			t.Errorf("json[%d].NameOrMatch() = %q, want %q", i, got.NameOrMatch(), w.nameOrMatch)
+		}
+	}
+}
+
+func TestConfigAddDoesNotShareSlices(t *testing.T) {
+	perms := []string{"env_allow('^A$')"}
+	spec := permissions.ActionSpec{
+		Match:       permissions.ActionMatch{Program: "x", Args: []string{"a"}},
+		Permissions: perms,
+	}
+	var c permissions.Config
+	c.AddAllow(spec)
+	c.AddDeny(spec)
+	c.AddAllowPermission("env_allow('^B$')")
+	spec.Permissions[0] = "changed"
+	spec.Match.Args[0] = "changed"
+	if perms[0] != "changed" || len(c.Allow[0].Permissions) != 2 || c.Allow[0].Permissions[0] != "env_allow('^A$')" ||
+		c.Allow[0].Match.Args[0] != "a" || c.Deny[0].Permissions[0] != "env_allow('^A$')" {
+		t.Errorf("config shares slices with its argument: %+v %+v", c.Allow, c.Deny)
+	}
+}
+
+func TestNilPolicyDenies(t *testing.T) {
+	var pol *permissions.Policy
+	dec, err := pol.CheckAction(t.Context(), []string{"ls"}, nil)
+	if err != nil || dec.Allowed() {
+		t.Errorf("nil policy: %v, %v", dec, err)
+	}
+}
+
+func TestNameOrMatchFallback(t *testing.T) {
+	for want, spec := range map[string]permissions.ActionSpec{
+		"n":   {Name: "n"},
+		"cmd": {Match: permissions.ActionMatch{Command: "cmd"}},
+		"prg": {Match: permissions.ActionMatch{Program: "prg"}},
+	} {
+		if got := spec.NameOrMatch(); got != want {
+			t.Errorf("got %q, want %q", got, want)
 		}
 	}
 }

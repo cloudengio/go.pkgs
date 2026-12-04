@@ -268,7 +268,9 @@ see VerifyEssentialFuncs.
 ```go
 func AllowOf[T any](d *Decision) []T
 ```
-AllowOf returns all allow permissions on d matching type T.
+AllowOf returns all allow permissions on d matching type T. It uses d.Allow,
+and so can be called once for a Decision: to extract several types, call Of
+on the result of Allow.
 
 ### Func DenyExpr
 ```go
@@ -281,7 +283,8 @@ Expr.
 ```go
 func DenyOf[T any](d *Decision) []T
 ```
-DenyOf returns all deny permissions on d matching type T.
+DenyOf returns all deny permissions on d matching type T. It uses d.Deny,
+and so can be called once for a Decision.
 
 ### Func EssentialGroups
 ```go
@@ -474,8 +477,8 @@ action by name or for diagnostics.
 ```go
 func (s ActionSpec) NameOrMatch() string
 ```
-NameOrMatch returns s.Name if non-empty, or s.Match.Raw for anonymous
-actions.
+NameOrMatch returns s.Name if non-empty, or the text of the match for
+anonymous actions.
 
 
 
@@ -526,7 +529,7 @@ forwarding opts to cmdyaml.NewParser.
 ```go
 func (c *Config) AddAllow(actions ...ActionSpec)
 ```
-AddAllow appends one or more allow ActionSpecs to c.Allow.
+AddAllow appends copies of one or more allow ActionSpecs to c.Allow.
 
 
 ```go
@@ -539,7 +542,7 @@ c.Allow.
 ```go
 func (c *Config) AddDeny(actions ...ActionSpec)
 ```
-AddDeny appends one or more deny ActionSpecs to c.Deny.
+AddDeny appends copies of one or more deny ActionSpecs to c.Deny.
 
 
 ```go
@@ -608,8 +611,14 @@ type Decision struct {
 }
 ```
 Decision describes the outcome of Policy.CheckAction. It is opaque and
-non-copyable; use its accessor methods to inspect the result. Allowed and
-Allow are each single-use per Decision.
+non-copyable, and each of its methods, other than Expired, may be called
+once and only once: a later call returns the zero value, or for Permits
+a denial. This stops a decision from being consulted again, or passed on
+to code that was not meant to act on it, once it has been acted upon.
+Use Expired to find out whether any of it remains.
+
+A Decision is also disabled by KillSwitch, which is process-wide and cannot
+be undone.
 
 ### Methods
 
@@ -623,15 +632,13 @@ Action returns the matched action name, if any.
 func (d *Decision) Allow() []Permission
 ```
 Allow returns a copy of the granted allow permissions for the matched
-action. It may be called at most once per Decision; subsequent calls return
-nil.
+action. AllowOf consumes it.
 
 
 ```go
 func (d *Decision) Allowed() bool
 ```
-Allowed reports whether the requested action is permitted. It may be called
-at most once per Decision; subsequent calls return false.
+Allowed reports whether the requested action is permitted.
 
 
 ```go
@@ -643,7 +650,8 @@ Argv returns a copy of the requested command line.
 ```go
 func (d *Decision) Deny() []Permission
 ```
-Deny returns a copy of the deny permissions for the matched action.
+Deny returns a copy of the deny permissions for the matched action. DenyOf
+consumes it.
 
 
 ```go
@@ -655,15 +663,16 @@ Env returns a copy of the resolved environment for the command.
 ```go
 func (d *Decision) Expired() bool
 ```
-Expired reports whether the Decision has been used via Allowed or Allow,
-or if KillSwitch has been activated.
+Expired reports whether every method of the Decision has been used,
+or KillSwitch has been activated. It does not itself use the Decision.
 
 
 ```go
 func (d *Decision) Permits(ctx context.Context, req Request) (bool, string, error)
 ```
 Permits reports whether req is permitted by the deny and allow rules carried
-on d, returning the matching reason.
+on d, returning the matching reason. As it may be called once, it answers
+for a single request.
 
 
 ```go
@@ -904,24 +913,28 @@ type FileGlob struct {
 ```
 FileGlob represents a parsed glob pattern for read_glob or write_glob.
 A trailing /** matches an entire directory tree; otherwise the base element
-is a single-directory filepath.Match pattern (or an exact filename).
+is a single-directory path.Match pattern (or an exact filename).
 
 ### Functions
 
 ```go
 func ParseFileGlob(pattern string) (FileGlob, error)
 ```
-ParseFileGlob parses an absolute file glob pattern.
+ParseFileGlob parses an absolute file glob pattern. Paths are slash
+separated, and a caller on a platform that does otherwise converts them,
+for example with filepath.ToSlash.
 
 Supported forms:
   - /dir/** — the directory /dir and everything below it (Subtree() ==
     true).
-  - /dir/*.log — files in /dir matching a single-directory filepath.Match
+  - /dir/*.log — files in /dir matching a single-directory path.Match
     pattern.
   - /dir/file — an exact file path.
 
-Relative paths, wildcards in directory components, and "**" anywhere other
-than a trailing "/**" are rejected with ErrInvalidFileGlob.
+Relative paths, paths that are not clean (such as those with a trailing
+slash, a "." or ".." element, or repeated slashes), wildcards in directory
+components, and "**" anywhere other than a trailing "/**" are rejected with
+ErrInvalidFileGlob.
 
 
 
@@ -934,9 +947,9 @@ Dir returns the cleaned directory path of the glob.
 
 
 ```go
-func (g FileGlob) Matches(path string) bool
+func (g FileGlob) Matches(p string) bool
 ```
-Matches reports whether filepath.Clean(path) is matched by g.
+Matches reports whether path.Clean(p) is matched by g.
 
 
 ```go
@@ -949,7 +962,9 @@ Pattern returns the single-directory filename pattern, or "" for a subtree.
 func (g FileGlob) Regex() string
 ```
 Regex returns an anchored POSIX-ERE-compatible regular expression equivalent
-to g (matching cleaned paths).
+to g (matching cleaned paths). A subtree is matched with (/[^/]*)* rather
+than .* since the latter does not match a newline in some dialects, and a
+path containing one would then escape a rule that denies the tree.
 
 
 ```go
@@ -972,8 +987,10 @@ type FileRegex struct {
 	// contains filtered or unexported fields
 }
 ```
-FileRegex represents a compiled regular expression for read_regex or
-write_regex.
+FileRegex represents a compiled regular expression for read_regex,
+write_regex or exec_regex. It must match the whole of a cleaned path,
+so that a pattern such as /tmp does not also match /var/tmpfoo or
+/home/x/tmp/y.
 
 ### Functions
 
@@ -987,15 +1004,16 @@ ParseFileRegex compiles pattern as a FileRegex.
 ### Methods
 
 ```go
-func (r FileRegex) Matches(path string) bool
+func (r FileRegex) Matches(p string) bool
 ```
-Matches reports whether filepath.Clean(path) matches r.
+Matches reports whether path.Clean(p) matches r.
 
 
 ```go
 func (r FileRegex) Regexp() *regexp.Regexp
 ```
-Regexp returns the compiled *regexp.Regexp.
+Regexp returns the compiled *regexp.Regexp, which is the original expression
+anchored at both ends.
 
 
 ```go
@@ -1210,7 +1228,8 @@ type Policy struct {
 }
 ```
 Policy is a compiled configuration ready to evaluate actions, environments,
-and system-interaction permissions.
+and system-interaction permissions. The zero value, and a nil Policy,
+permit nothing, as does any Policy once KillSwitch has been called.
 
 ### Methods
 
@@ -1471,7 +1490,10 @@ be nested but not cyclic, and `use` cannot be negated.
 ### Functions
 
 Each function has a kind, which determines the requests it is asked about.
-Regular expression arguments are unanchored searches and must not be empty.
+Regular expression arguments to `action`, `env_allow` and `env_rm` are
+unanchored searches and must not be empty. The file `_regex` functions must
+match the whole of the cleaned path, so `read_regex('/tmp')` does not also
+permit `/var/tmpfoo`.
 
 | Function | Kind | Arguments | Meaning |
 |----------|------|-----------|---------|
@@ -1480,11 +1502,11 @@ Regular expression arguments are unanchored searches and must not be empty.
 | `env_rm` | env | regular expressions | Environment variable names that are always removed. It is a deny by default, so `!env_rm` allows rather than removes. |
 | `env_set` | env | `KEY=VALUE` | Variables set, or overridden, in the resulting environment. |
 | `env_file` | env | file names | Variables loaded from `.env` files, read once when the configuration is compiled. |
-| `read_glob` | file-read | absolute globs | Reading a single file (`/etc/hosts`), a directory tree (`/dir/**`), or a single-directory `filepath.Match` subset (`/var/log/*.log`). |
+| `read_glob` | file-read | absolute globs | Reading a single file (`/etc/hosts`), a directory tree (`/dir/**`), or a single-directory `path.Match` subset (`/var/log/*.log`). Globs are slash separated and must be clean paths: a trailing slash, `.` or `..` is an error. |
 | `read_regex` | file-read | regular expressions | Reading paths whose cleaned form matches a regular expression. |
-| `write_glob` | file-write | absolute globs | Creating, modifying or removing a single file, a directory tree (`/dir/**`), or a single-directory `filepath.Match` subset. |
+| `write_glob` | file-write | absolute globs | Creating, modifying or removing a single file, a directory tree (`/dir/**`), or a single-directory `path.Match` subset. |
 | `write_regex` | file-write | regular expressions | Creating, modifying or removing paths whose cleaned form matches a regular expression. |
-| `exec_glob` | file-exec | absolute globs | Executing a single file, anything in a directory tree (`/dir/**`), or a single-directory `filepath.Match` subset. |
+| `exec_glob` | file-exec | absolute globs | Executing a single file, anything in a directory tree (`/dir/**`), or a single-directory `path.Match` subset. |
 | `exec_regex` | file-exec | regular expressions | Executing paths whose cleaned form matches a regular expression. |
 | `signal` | signal | one target | Signalling processes, relative to the confined process: `none`, `any`, `self`, `process-group` or `others`, see below. |
 | `net_connect` | net-connect | `[network://]host:port` | Outbound connections. `network` is `tcp` or `udp` and defaults to both, `host` may be `*` and `port` may be `*`; IPv6 addresses are bracketed, as in `[::1]:443`. |
@@ -1534,8 +1556,10 @@ the following order:
    filtered environment.
 3. Otherwise the command is denied.
 
-The `Decision` can then be asked about further requests, such as `ActionRequest`,
-`FileRequest` or `NetRequest`, with `Decision.Permits`: any matching deny
-permission denies the request, otherwise any matching allow permission permits
-it, and otherwise it is denied.
+Each method of a `Decision` can be called once only, in any order; a later call
+returns the zero value, or for `Permits` a denial, and `Expired` reports when
+none remain. `KillSwitch` disables every `Decision` in the process, permanently.
+`Decision.Permits` answers one further request, such as an `ActionRequest`,
+`FileRequest` or `NetRequest`: any matching deny permission denies it, otherwise
+any matching allow permission permits it, and otherwise it is denied.
 

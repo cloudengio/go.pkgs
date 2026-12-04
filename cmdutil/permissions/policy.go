@@ -102,47 +102,66 @@ func (ps *permissionSet) filterEnv(ctx context.Context, environ []string) ([]str
 	return out, nil
 }
 
+// The methods of a Decision, each of which may be called once.
+const (
+	useAllowed uint32 = 1 << iota
+	useAction
+	useArgv
+	useEnv
+	useReason
+	useAllow
+	useDeny
+	usePermits
+	useAll = usePermits<<1 - 1
+)
+
 // Decision describes the outcome of Policy.CheckAction. It is opaque and
-// non-copyable; use its accessor methods to inspect the result. Allowed and
-// Allow are each single-use per Decision.
+// non-copyable, and each of its methods, other than Expired, may be called
+// once and only once: a later call returns the zero value, or for Permits a
+// denial. This stops a decision from being consulted again, or passed on to
+// code that was not meant to act on it, once it has been acted upon. Use
+// Expired to find out whether any of it remains.
+//
+// A Decision is also disabled by KillSwitch, which is process-wide and cannot
+// be undone.
 type Decision struct {
 	_noCopy noCopy //nolint:unused // enforces non-copyability via go vet copylocks
 
-	allowed     bool
-	allowedUsed atomic.Bool
-	allowUsed   atomic.Bool
-	action      string
-	argv        []string
-	env         []string
-	reason      string
-	allow       []Permission
-	deny        []Permission
+	used    atomic.Uint32 // bitmap of the methods already called.
+	allowed bool
+	action  string
+	argv    []string
+	env     []string
+	reason  string
+	allow   []Permission
+	deny    []Permission
 }
 
-// Allowed reports whether the requested action is permitted. It may be called
-// at most once per Decision; subsequent calls return false.
-func (d *Decision) Allowed() bool {
+// take reports whether d may still be used and, if so, marks method m as used.
+func (d *Decision) take(m uint32) bool {
 	if d == nil || !grantsEnabled.Load() {
 		return false
 	}
-	if d.allowedUsed.Swap(true) {
-		return false
-	}
-	return d.allowed
+	return d.used.Or(m)&m == 0
 }
 
-// Expired reports whether the Decision has been used via Allowed or Allow, or
-// if KillSwitch has been activated.
+// Allowed reports whether the requested action is permitted.
+func (d *Decision) Allowed() bool {
+	return d.take(useAllowed) && d.allowed
+}
+
+// Expired reports whether every method of the Decision has been used, or
+// KillSwitch has been activated. It does not itself use the Decision.
 func (d *Decision) Expired() bool {
 	if d == nil || !grantsEnabled.Load() {
 		return true
 	}
-	return d.allowedUsed.Load() || d.allowUsed.Load()
+	return d.used.Load()&useAll == useAll
 }
 
 // Action returns the matched action name, if any.
 func (d *Decision) Action() string {
-	if d == nil || !grantsEnabled.Load() {
+	if !d.take(useAction) {
 		return ""
 	}
 	return d.action
@@ -150,7 +169,7 @@ func (d *Decision) Action() string {
 
 // Argv returns a copy of the requested command line.
 func (d *Decision) Argv() []string {
-	if d == nil || !grantsEnabled.Load() {
+	if !d.take(useArgv) {
 		return nil
 	}
 	return slices.Clone(d.argv)
@@ -158,7 +177,7 @@ func (d *Decision) Argv() []string {
 
 // Env returns a copy of the resolved environment for the command.
 func (d *Decision) Env() []string {
-	if d == nil || !grantsEnabled.Load() {
+	if !d.take(useEnv) {
 		return nil
 	}
 	return slices.Clone(d.env)
@@ -167,45 +186,49 @@ func (d *Decision) Env() []string {
 // Reason returns the explanation or matched rule for the decision.
 func (d *Decision) Reason() string {
 	if !grantsEnabled.Load() {
-		return "permissions disabled by kill switch"
+		return reasonKillSwitch
 	}
-	if d == nil {
+	if !d.take(useReason) {
 		return ""
 	}
 	return d.reason
 }
 
 // Allow returns a copy of the granted allow permissions for the matched action.
-// It may be called at most once per Decision; subsequent calls return nil.
+// AllowOf consumes it.
 func (d *Decision) Allow() []Permission {
-	if d == nil || !grantsEnabled.Load() {
-		return nil
-	}
-	if d.allowUsed.Swap(true) {
+	if !d.take(useAllow) {
 		return nil
 	}
 	return slices.Clone(d.allow)
 }
 
-// Deny returns a copy of the deny permissions for the matched action.
+// Deny returns a copy of the deny permissions for the matched action. DenyOf
+// consumes it.
 func (d *Decision) Deny() []Permission {
-	if d == nil || !grantsEnabled.Load() {
+	if !d.take(useDeny) {
 		return nil
 	}
 	return slices.Clone(d.deny)
 }
 
 // Permits reports whether req is permitted by the deny and allow rules carried
-// on d, returning the matching reason.
+// on d, returning the matching reason. As it may be called once, it answers
+// for a single request.
 func (d *Decision) Permits(ctx context.Context, req Request) (bool, string, error) {
 	if !grantsEnabled.Load() {
-		return false, "permissions disabled by kill switch", nil
+		return false, reasonKillSwitch, nil
 	}
 	if d == nil {
 		return false, "no matching allow rule", nil
 	}
+	if !d.take(usePermits) {
+		return false, "decision already used", nil
+	}
 	return evaluatePermissionRules(ctx, d.deny, d.allow, req)
 }
+
+const reasonKillSwitch = "permissions disabled by kill switch"
 
 type compiledMatcher struct {
 	command *regexp.Regexp
@@ -289,7 +312,8 @@ type compiledAction struct {
 }
 
 // Policy is a compiled configuration ready to evaluate actions, environments,
-// and system-interaction permissions.
+// and system-interaction permissions. The zero value, and a nil Policy, permit
+// nothing, as does any Policy once KillSwitch has been called.
 type Policy struct {
 	deny  []compiledAction
 	allow []compiledAction
@@ -465,7 +489,7 @@ func (comp *compiler) compilePermission(ctx context.Context, expr parsedExpr, ra
 		return nil, false, fmt.Errorf("%q: %w", raw, err)
 	}
 	if f, ok := essentialFunc(funcName); ok && perm.Kind() != f.Kind {
-		return nil, false, fmt.Errorf("%q: %s must report kind %q, not %q", raw, expr.name, f.Kind, perm.Kind())
+		return nil, false, fmt.Errorf("%q: %s must report kind %q, not %q", raw, funcName, f.Kind, perm.Kind())
 	}
 	if _, ok := perm.(EnvSetter); ok && expr.deny {
 		return nil, false, fmt.Errorf("cannot negate %s in %q", expr.name, raw)
@@ -507,11 +531,14 @@ func resolveGlobCall(name string, args []string) (string, []string, error) {
 // allow actions, returning a Decision containing the requested argv, filtered
 // environment, and granted/denied Permission instances.
 func (p *Policy) CheckAction(ctx context.Context, argv, environ []string) (*Decision, error) {
+	if p == nil {
+		p = &Policy{}
+	}
 	if !grantsEnabled.Load() {
 		return &Decision{
 			allowed: false,
 			argv:    slices.Clone(argv),
-			reason:  "permissions disabled by kill switch",
+			reason:  reasonKillSwitch,
 		}, nil
 	}
 	if act, ok := matchActions(p.deny, argv); ok {

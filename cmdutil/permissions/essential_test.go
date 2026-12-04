@@ -526,10 +526,7 @@ allow:
 		{"another port on the permitted host",
 			permissions.NetRequest{Network: "tcp", Host: "127.0.0.1", Port: 8081}, false},
 	} {
-		allowed, _, err := dec.Permits(ctx, tc.req)
-		if err != nil {
-			t.Fatal(err)
-		}
+		allowed, _ := permitsFresh(t, pol, []string{"build"}, tc.req)
 		if allowed != tc.want {
 			t.Errorf("%v: got %v, want %v", tc.name, allowed, tc.want)
 		}
@@ -567,7 +564,7 @@ allow:
 	if got, want := len(withheld), 1; got != want {
 		t.Fatalf("withheld permissions: got %v, want %v", got, want)
 	}
-	if got, want := withheld[0].Patterns(), []string{`^/Users/me/\.ssh(/.*)?$`}; !slices.Equal(got, want) {
+	if got, want := withheld[0].Patterns(), []string{`^/Users/me/\.ssh(/[^/]*)*$`}; !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 
@@ -580,10 +577,7 @@ allow:
 		{"/Users/me/src/main.go", true},
 		{"/Users/me/.ssh/id_ed25519", false},
 	} {
-		allowed, reason, err := dec.Permits(ctx, permissions.FileRequest{Op: permissions.KindFileRead, Path: tc.path})
-		if err != nil {
-			t.Fatal(err)
-		}
+		allowed, reason := permitsFresh(t, pol, []string{"build"}, permissions.FileRequest{Op: permissions.KindFileRead, Path: tc.path})
 		if allowed != tc.want {
 			t.Errorf("reading %v: got %v (%v), want %v", tc.path, allowed, reason, tc.want)
 		}

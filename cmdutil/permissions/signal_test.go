@@ -79,9 +79,9 @@ allow:
 		permissions.ToGroupMember: false,
 		permissions.ToOutsider:    false,
 	} {
-		allowed, _, err := dec.Permits(ctx, permissions.SignalRequest{Target: rel})
-		if err != nil || allowed != want {
-			t.Errorf("%v: got %v, want %v, err=%v", rel, allowed, want, err)
+		allowed, _ := permitsFresh(t, pol, []string{"tool"}, permissions.SignalRequest{Target: rel})
+		if allowed != want {
+			t.Errorf("%v: got %v, want %v", rel, allowed, want)
 		}
 	}
 	// With no signal permission, nothing may be signalled.
