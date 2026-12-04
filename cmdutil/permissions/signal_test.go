@@ -55,13 +55,12 @@ func TestParseSignalTarget(t *testing.T) {
 func TestSignalPolicy(t *testing.T) {
 	ctx := context.Background()
 	cfg, err := permissions.ParseYAML([]byte(`
-actions:
-  allow:
-    - name: tool
-      match: '^tool$'
-      permissions:
-        - signal(process-group)
-        - '!signal(others)'
+allow:
+  - name: tool
+    match: '^tool$'
+    permissions:
+      - signal(process-group)
+      - '!signal(others)'
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -94,7 +93,7 @@ actions:
 func TestSignalUnsupported(t *testing.T) {
 	ctx := context.Background()
 	cfg, err := permissions.ParseYAML([]byte(
-		"actions:\n  allow:\n    - match: ls\n      permissions: [\"signal(self)\"]\n"))
+		"allow:\n  - match: ls\n    permissions: [\"signal(self)\"]\n"))
 	if err != nil {
 		t.Fatal(err)
 	}

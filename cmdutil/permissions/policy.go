@@ -233,11 +233,11 @@ func (c *Config) Compile(ctx context.Context, regs ...*Registry) (*Policy, error
 		}
 	}
 	seenNames := make(map[string]bool)
-	deny, err := comp.compileActions(ctx, c.Actions.Deny, false, seenNames)
+	deny, err := comp.compileActions(ctx, c.Deny, false, seenNames)
 	if err != nil {
 		return nil, err
 	}
-	allow, err := comp.compileActions(ctx, c.Actions.Allow, true, seenNames)
+	allow, err := comp.compileActions(ctx, c.Allow, true, seenNames)
 	if err != nil {
 		return nil, err
 	}
@@ -352,19 +352,23 @@ func (comp *compiler) compileUse(ctx context.Context, ps *PermissionSet, expr pa
 // compilePermission creates the Permission for expr and reports whether it is
 // a deny rule.
 func (comp *compiler) compilePermission(ctx context.Context, expr parsedExpr, raw string) (Permission, bool, error) {
-	factory := lookupFactory(expr.name, comp.regs)
-	if factory == nil {
-		return nil, false, fmt.Errorf("unknown permission function %q in %q", expr.name, raw)
+	funcName, funcArgs, err := resolveGlobCall(expr.name, expr.args)
+	if err != nil {
+		return nil, false, fmt.Errorf("%q: %w", raw, err)
 	}
-	anyArgs := make([]any, len(expr.args))
-	for i, a := range expr.args {
+	factory := lookupFactory(funcName, comp.regs)
+	if factory == nil {
+		return nil, false, fmt.Errorf("unknown permission function %q in %q", funcName, raw)
+	}
+	anyArgs := make([]any, len(funcArgs))
+	for i, a := range funcArgs {
 		anyArgs[i] = a
 	}
 	perm, err := factory(ctx, anyArgs...)
 	if err != nil {
 		return nil, false, fmt.Errorf("%q: %w", raw, err)
 	}
-	if f, ok := essentialFunc(expr.name); ok && perm.Kind() != f.Kind {
+	if f, ok := essentialFunc(funcName); ok && perm.Kind() != f.Kind {
 		return nil, false, fmt.Errorf("%q: %s must report kind %q, not %q", raw, expr.name, f.Kind, perm.Kind())
 	}
 	if _, ok := perm.(EnvSetter); ok && expr.deny {
@@ -375,6 +379,32 @@ func (comp *compiler) compilePermission(ctx context.Context, expr parsedExpr, ra
 		isDeny = !isDeny
 	}
 	return perm, isDeny, nil
+}
+
+func resolveGlobCall(name string, args []string) (string, []string, error) {
+	var target string
+	switch name {
+	case FuncReadGlob:
+		target = FuncReadRegex
+	case FuncWriteGlob:
+		target = FuncWriteRegex
+	case FuncExecGlob:
+		target = FuncExecRegex
+	default:
+		return name, args, nil
+	}
+	if len(args) == 0 {
+		return "", nil, fmt.Errorf("%s requires at least one glob argument", name)
+	}
+	regexArgs := make([]string, len(args))
+	for i, a := range args {
+		g, err := ParseFileGlob(a)
+		if err != nil {
+			return "", nil, err
+		}
+		regexArgs[i] = g.Regex()
+	}
+	return target, regexArgs, nil
 }
 
 // CheckAction evaluates argv against the policy's deny actions and then its

@@ -16,20 +16,19 @@ permissions:                        # optional: named, reusable sets of permissi
     - env_allow('^PATH$', '^GOPATH$')
     - env_rm('^AWS_.*$')
 
-actions:
-  deny:                             # evaluated first; a match always denies
-    - name: no-push
-      match: '^git\s+push\b'
-  allow:
-    - name: inspect
-      match: '^mytool\s+inspect(\s+.*)?$'
-      permissions:
-        - use('go-env')
-        - action('^git\s+status$')
-        - env_set('MODE=sandboxed')
-        - read_fs('/usr/share/doc')
-        - net_connect('127.0.0.1:8080')
-        - signal(process-group)
+deny:                               # evaluated first; a match always denies
+  - name: no-push
+    match: '^git\s+push\b'
+allow:
+  - name: inspect
+    match: '^mytool\s+inspect(\s+.*)?$'
+    permissions:
+      - use('go-env')
+      - action('^git\s+status$')
+      - env_set('MODE=sandboxed')
+      - read_glob('/usr/share/doc/**')
+      - net_connect('127.0.0.1:8080')
+      - signal(process-group)
 ```
 
 ### Structure
@@ -37,8 +36,8 @@ actions:
 | Field | Type | Description |
 |-------|------|-------------|
 | `permissions` | map of name to list of expressions | Named permission sets, referenced with `use(...)`. Optional. |
-| `actions.deny` | list of actions | Commands that are always denied. They have no `permissions`. |
-| `actions.allow` | list of actions | Commands that are allowed, and what each may do. |
+| `deny` | list of actions | Commands that are always denied. They have no `permissions`. |
+| `allow` | list of actions | Commands that are allowed, and what each may do. |
 
 Each action has:
 
@@ -98,9 +97,12 @@ Regular expression arguments are unanchored searches and must not be empty.
 | `env_rm` | env | regular expressions | Environment variable names that are always removed. It is a deny by default, so `!env_rm` allows rather than removes. |
 | `env_set` | env | `KEY=VALUE` | Variables set, or overridden, in the resulting environment. |
 | `env_file` | env | file names | Variables loaded from `.env` files, read once when the configuration is compiled. |
-| `read_fs`, `read_file` | file-read | absolute paths | Reading a directory tree (`_fs`) or exactly one path (`_file`). |
-| `write_fs`, `write_file` | file-write | absolute paths | Creating, modifying or removing a tree or one path. |
-| `exec_fs`, `exec_file` | file-exec | absolute paths | Executing anything within a tree or one path. |
+| `read_glob` | file-read | absolute globs | Reading a single file (`/etc/hosts`), a directory tree (`/dir/**`), or a single-directory `filepath.Match` subset (`/var/log/*.log`). |
+| `read_regex` | file-read | regular expressions | Reading paths whose cleaned form matches a regular expression. |
+| `write_glob` | file-write | absolute globs | Creating, modifying or removing a single file, a directory tree (`/dir/**`), or a single-directory `filepath.Match` subset. |
+| `write_regex` | file-write | regular expressions | Creating, modifying or removing paths whose cleaned form matches a regular expression. |
+| `exec_glob` | file-exec | absolute globs | Executing a single file, anything in a directory tree (`/dir/**`), or a single-directory `filepath.Match` subset. |
+| `exec_regex` | file-exec | regular expressions | Executing paths whose cleaned form matches a regular expression. |
 | `signal` | signal | one target | Signalling processes, relative to the confined process: `none`, `any`, `self`, `process-group` or `others`, see below. |
 | `net_connect` | net-connect | `[network://]host:port` | Outbound connections. `network` is `tcp` or `udp` and defaults to both, `host` may be `*` and `port` may be `*`; IPv6 addresses are bracketed, as in `[::1]:443`. |
 

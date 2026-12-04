@@ -20,9 +20,8 @@ import (
 // filesystem permission: it records the kind it was registered under and
 // matches a path by prefix.
 type filePerm struct {
-	op      string
-	subtree bool
-	paths   []string
+	op    string
+	paths []string
 }
 
 func (p *filePerm) Kind() string { return p.op }
@@ -33,7 +32,7 @@ func (p *filePerm) Match(_ context.Context, req permissions.Request) (bool, stri
 		return false, "", nil
 	}
 	for _, path := range p.paths {
-		if r.Path == path || (p.subtree && strings.HasPrefix(r.Path, path+"/")) {
+		if r.Path == path {
 			return true, path, nil
 		}
 	}
@@ -82,13 +81,15 @@ func (p *netPerm) Match(_ context.Context, req permissions.Request) (bool, strin
 func testRegistry() *permissions.Registry {
 	reg := &permissions.Registry{}
 	for _, f := range permissions.FileFuncs() {
-		op, subtree := f.Kind, f.Subtree
+		if f.Builtin {
+			continue
+		}
+		op := f.Kind
 		permissions.Register(reg, f.Name,
 			func(_ context.Context, args ...any) (*filePerm, error) {
 				return &filePerm{
-					op:      op,
-					subtree: subtree,
-					paths:   registry.ConvertAnyArgs[string](args...),
+					op:    op,
+					paths: registry.ConvertAnyArgs[string](args...),
 				}, nil
 			})
 	}
@@ -230,17 +231,17 @@ func TestVerifyEssentialFuncs(t *testing.T) {
 	}
 
 	partial := &permissions.Registry{}
-	permissions.Register(partial, permissions.FuncReadFS,
-		func(context.Context, ...any) (*filePerm, error) {
-			return &filePerm{op: permissions.KindFileRead, subtree: true}, nil
+	permissions.Register(partial, permissions.FuncNetConnect,
+		func(context.Context, ...any) (*netPerm, error) {
+			return &netPerm{}, nil
 		})
 	err = permissions.VerifyEssentialFuncs(partial)
 	if err == nil {
 		t.Fatal("a registry providing one function, want an error")
 	}
-	if !strings.Contains(err.Error(), permissions.FuncWriteFS) ||
-		strings.Contains(err.Error(), permissions.FuncReadFS) {
-		t.Errorf("got %v, want it to name write_fs and not read_fs", err)
+	if !strings.Contains(err.Error(), permissions.FuncSignal) ||
+		strings.Contains(err.Error(), permissions.FuncNetConnect) {
+		t.Errorf("got %v, want it to name signal and not net_connect", err)
 	}
 
 	// The registries are searched in order, as Config.Compile searches them,
@@ -258,11 +259,10 @@ func TestCompileRequiresEssentialFuncs(t *testing.T) {
 	// A configuration that uses nothing but the built-in functions. The
 	// requirement is on the program, so this is refused too.
 	const spec = `
-actions:
-  allow:
-    - match: '^build\b'
-      permissions:
-        - env_allow('^PATH$')
+allow:
+  - match: '^build\b'
+    permissions:
+      - env_allow('^PATH$')
 `
 	ctx := context.Background()
 	cfg, err := permissions.ParseYAML([]byte(spec))
@@ -295,12 +295,12 @@ actions:
 func TestEssentialKindChecked(t *testing.T) {
 	ctx := context.Background()
 	reg := &permissions.Registry{}
-	permissions.Register(reg, permissions.FuncReadFS,
+	permissions.Register(reg, permissions.FuncReadRegex,
 		func(context.Context, ...any) (*filePerm, error) {
 			return &filePerm{op: permissions.KindFileWrite}, nil
 		})
 	cfg, err := permissions.ParseYAML([]byte(
-		"actions:\n  allow:\n    - match: ls\n      permissions: [\"read_fs('/tmp')\"]\n"))
+		"allow:\n  - match: ls\n    permissions: [\"read_regex('^/tmp$')\"]\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -346,8 +346,8 @@ func TestDefaultDeny(t *testing.T) {
 func TestDefaultDenyPolicy(t *testing.T) {
 	ctx := context.Background()
 	for _, spec := range []string{
-		"actions: {}\n",
-		"actions:\n  allow:\n    - match: ls\n",
+		"{}\n",
+		"allow:\n  - match: ls\n",
 	} {
 		cfg, err := permissions.ParseYAML([]byte(spec))
 		if err != nil {
@@ -382,11 +382,10 @@ func TestUnsupportedFuncs(t *testing.T) {
 	refusing := permissions.UnsupportedFuncs()
 
 	const envOnly = `
-actions:
-  allow:
-    - match: '^build\b'
-      permissions:
-        - env_allow('^PATH$')
+allow:
+  - match: '^build\b'
+    permissions:
+      - env_allow('^PATH$')
 `
 	cfg, err := permissions.ParseYAML([]byte(envOnly))
 	if err != nil {
@@ -401,15 +400,14 @@ actions:
 		expr string
 		fn   string
 	}{
-		{"filesystem", `read_fs('/usr/lib')`, permissions.FuncReadFS},
+		{"signal", `signal(self)`, permissions.FuncSignal},
 		{"network", `net_connect('127.0.0.1:8080')`, permissions.FuncNetConnect},
 	} {
 		cfg, err := permissions.ParseYAML([]byte(`
-actions:
-  allow:
-    - match: '^build\b'
-      permissions:
-        - ` + tc.expr + `
+allow:
+  - match: '^build\b'
+    permissions:
+      - ` + tc.expr + `
 `))
 		if err != nil {
 			t.Fatal(err)
@@ -436,17 +434,8 @@ actions:
 // refusal informative.
 func TestUnsupportedFuncsByGroup(t *testing.T) {
 	ctx := context.Background()
-	files := &permissions.Registry{}
-	for _, f := range permissions.FileFuncs() {
-		op, subtree := f.Kind, f.Subtree
-		permissions.Register(files, f.Name,
-			func(_ context.Context, args ...any) (*filePerm, error) {
-				return &filePerm{op: op, subtree: subtree,
-					paths: registry.ConvertAnyArgs[string](args...)}, nil
-			})
-	}
 	regs := []*permissions.Registry{
-		permissions.DefaultRegistry(), files,
+		permissions.DefaultRegistry(),
 		permissions.UnsupportedFuncs(permissions.GroupNet, permissions.GroupSignal),
 	}
 
@@ -455,16 +444,15 @@ func TestUnsupportedFuncsByGroup(t *testing.T) {
 		expr string
 		want error
 	}{
-		{"what it implements", `read_fs('/usr/lib')`, nil},
+		{"what it implements", `read_glob('/usr/lib/**')`, nil},
 		{"what it declines", `net_connect('127.0.0.1:8080')`, permissions.ErrFuncUnsupported},
 		{"what else it declines", `signal(self)`, permissions.ErrFuncUnsupported},
 	} {
 		cfg, err := permissions.ParseYAML([]byte(`
-actions:
-  allow:
-    - match: '^build\b'
-      permissions:
-        - ` + tc.expr + `
+allow:
+  - match: '^build\b'
+    permissions:
+      - ` + tc.expr + `
 `))
 		if err != nil {
 			t.Fatal(err)
@@ -489,14 +477,13 @@ func TestFileOps(t *testing.T) {
 // about reading from answering a question about writing.
 func TestFileRequestKind(t *testing.T) {
 	const spec = `
-actions:
-  allow:
-    - name: build
-      match: '^build\b'
-      permissions:
-        - read_fs('/usr/lib')
-        - write_file('/tmp/out')
-        - net_connect('127.0.0.1:8080')
+allow:
+  - name: build
+    match: '^build\b'
+    permissions:
+      - read_glob('/usr/lib/**')
+      - write_glob('/tmp/out')
+      - net_connect('127.0.0.1:8080')
 `
 	ctx := context.Background()
 	cfg, err := permissions.ParseYAML([]byte(spec))
@@ -532,7 +519,7 @@ actions:
 			permissions.FileRequest{Op: permissions.KindFileRead, Path: "/tmp/out"}, false},
 		{"executing something in the readable tree",
 			permissions.FileRequest{Op: permissions.KindFileExec, Path: "/usr/lib/libc.dylib"}, false},
-		// write_file names one path exactly, so nothing below it is covered.
+		// write_glob('/tmp/out') names one path, so nothing below it is covered.
 		{"a write below the writable file",
 			permissions.FileRequest{Op: permissions.KindFileWrite, Path: "/tmp/out/deeper"}, false},
 		// The network is a dimension of its own, and a path is not a host.
@@ -558,12 +545,11 @@ actions:
 // vocabulary as granting one.
 func TestFileFuncsWithheld(t *testing.T) {
 	const spec = `
-actions:
-  allow:
-    - match: '^build\b'
-      permissions:
-        - read_fs('/Users/me')
-        - '!read_fs("/Users/me/.ssh")'
+allow:
+  - match: '^build\b'
+    permissions:
+      - read_glob('/Users/me/**')
+      - '!read_glob("/Users/me/.ssh/**")'
 `
 	ctx := context.Background()
 	cfg, err := permissions.ParseYAML([]byte(spec))
@@ -578,14 +564,14 @@ actions:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := len(permissions.AllowOf[*filePerm](dec)), 1; got != want {
+	if got, want := len(permissions.AllowOf[*permissions.FileRegexPermission](dec)), 1; got != want {
 		t.Errorf("granted permissions: got %v, want %v", got, want)
 	}
-	withheld := permissions.DenyOf[*filePerm](dec)
+	withheld := permissions.DenyOf[*permissions.FileRegexPermission](dec)
 	if got, want := len(withheld), 1; got != want {
 		t.Fatalf("withheld permissions: got %v, want %v", got, want)
 	}
-	if got, want := withheld[0].paths, []string{"/Users/me/.ssh"}; !slices.Equal(got, want) {
+	if got, want := withheld[0].Patterns(), []string{`^/Users/me/\.ssh(/.*)?$`}; !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 

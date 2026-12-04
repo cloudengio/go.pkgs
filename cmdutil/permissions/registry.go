@@ -24,7 +24,7 @@ type Permission interface {
 	Match(ctx context.Context, req Request) (matched bool, reason string, err error)
 }
 
-// Registry maps permission function names (such as "read_fs" or "env_rm")
+// Registry maps permission function names (such as "read_glob" or "env_rm")
 // to factories that compile them from parsed string arguments.
 type Registry = registry.T[Permission]
 

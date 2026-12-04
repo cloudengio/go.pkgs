@@ -22,17 +22,16 @@ permissions:
     - env_allow('^PATH$', '^GOPATH$')
     - env_rm('^AWS_.*$')
 
-actions:
-  deny:
-    - name: no-push
-      match: '^git\s+push\b'
-  allow:
-    - name: inspect
-      match: '^mytool\s+inspect(\s+.*)?$'
-      permissions:
-        - use('go-env')
-        - action('^git\s+status$')
-        - env_set('MODE=sandboxed')
+deny:
+  - name: no-push
+    match: '^git\s+push\b'
+allow:
+  - name: inspect
+    match: '^mytool\s+inspect(\s+.*)?$'
+    permissions:
+      - use('go-env')
+      - action('^git\s+status$')
+      - env_set('MODE=sandboxed')
 `
 	ctx := context.Background()
 	cfg, err := permissions.ParseYAML([]byte(spec))
@@ -97,13 +96,12 @@ func newExampleNetPerm(_ context.Context, args ...any) (*exampleNetPerm, error) 
 
 func ExampleRegister() {
 	const spec = `
-actions:
-  allow:
-    - match: '^fetch\b'
-      permissions:
-        - env_allow('^PATH$')
-        - net('^api\.github\.com$')
-        - '!net("^169\\.254\\.")'
+allow:
+  - match: '^fetch\b'
+    permissions:
+      - env_allow('^PATH$')
+      - net('^api\.github\.com$')
+      - '!net("^169\\.254\\.")'
 `
 	ctx := context.Background()
 	cfg, err := permissions.ParseYAML([]byte(spec))
@@ -135,7 +133,7 @@ actions:
 }
 
 func ExampleParseJSON() {
-	const spec = `{"actions":{"allow":[{"match":"^echo\\b","permissions":["env_set('ROOT=${ROOT}')"]}]}}`
+	const spec = `{"allow":[{"match":"^echo\\b","permissions":["env_set('ROOT=${ROOT}')"]}]}`
 	ctx := context.Background()
 	cfg, err := permissions.ParseJSON([]byte(spec), cmdjson.WithExpandMapping(func(k string) string {
 		if k == "ROOT" {
@@ -162,11 +160,10 @@ func ExampleParseJSON() {
 
 func ExampleParseYAML_expandMapping() {
 	const spec = `
-actions:
-  allow:
-    - match: '^build\b'
-      permissions:
-        - env_set('WORKDIR=${WORKDIR}')
+allow:
+  - match: '^build\b'
+    permissions:
+      - env_set('WORKDIR=${WORKDIR}')
 `
 	ctx := context.Background()
 	cfg, err := permissions.ParseYAML([]byte(spec), cmdyaml.WithExpandMapping(func(k string) string {
