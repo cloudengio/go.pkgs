@@ -966,3 +966,74 @@ func TestParseCommandLine(t *testing.T) {
 		t.Errorf("got %v, want [%s x]", relGot, bin)
 	}
 }
+
+func TestConfigFileHelpers(t *testing.T) {
+	cfg, err := permissions.ParseYAML([]byte("allow:\n  - match: '^tool$'\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// No-op when args or ops are empty.
+	cfg.AllowReadGlob("")
+	cfg.AllowFileGlob("", nil, "/tmp/**")
+
+	cfg.AllowReadGlob("", "/src/**")
+	cfg.DenyReadGlob("", "/src/.git/**")
+	cfg.AllowWriteGlob("", "/tmp/out")
+	cfg.DenyWriteGlob("", "/tmp/out/locked")
+	cfg.AllowExecGlob("", "/usr/bin/*")
+	cfg.DenyExecGlob("", "/usr/bin/sudo")
+	cfg.AllowReadRegex("", `^/etc/hosts$`)
+	cfg.DenyReadRegex("", `^/etc/shadow$`)
+	cfg.AllowWriteRegex("", `^/var/tmp/.*$`)
+	cfg.DenyWriteRegex("", `^/var/tmp/keep$`)
+	cfg.AllowExecRegex("", `^/opt/bin/run$`)
+	cfg.DenyExecRegex("", `^/opt/bin/bad$`)
+	cfg.AllowFileGlob("", []string{permissions.KindFileRead, permissions.KindFileWrite}, "/work/**")
+	cfg.DenyFileRegex("", []string{permissions.KindFileRead, permissions.KindFileWrite}, `^/work/secret$`)
+
+	// Relative paths/patterns with cwd (including regex metacharacters in cwd),
+	// while absolute paths/patterns remain unchanged.
+	cwd := "/srv/app.v1"
+	cfg.AllowReadGlob(cwd, "rel/**", "/abs/only")
+	cfg.DenyReadGlob(cwd, ".env")
+	cfg.AllowReadRegex(cwd, `^data/.*\.json$`, `^/abs/re$`)
+	cfg.DenyWriteRegex(cwd, `locked/.*`)
+
+	pol, err := cfg.Compile(t.Context(), permissions.DefaultRegistry(), testRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		op   string
+		path string
+		want bool
+	}{
+		{permissions.KindFileRead, "/src/main.go", true},
+		{permissions.KindFileRead, "/src/.git/config", false},
+		{permissions.KindFileWrite, "/tmp/out", true},
+		{permissions.KindFileWrite, "/tmp/out/locked", false},
+		{permissions.KindFileExec, "/usr/bin/env", true},
+		{permissions.KindFileExec, "/usr/bin/sudo", false},
+		{permissions.KindFileRead, "/etc/hosts", true},
+		{permissions.KindFileRead, "/etc/shadow", false},
+		{permissions.KindFileWrite, "/var/tmp/a", true},
+		{permissions.KindFileWrite, "/var/tmp/keep", false},
+		{permissions.KindFileExec, "/opt/bin/run", true},
+		{permissions.KindFileExec, "/opt/bin/bad", false},
+		{permissions.KindFileRead, "/work/file.txt", true},
+		{permissions.KindFileWrite, "/work/file.txt", true},
+		{permissions.KindFileRead, "/work/secret", false},
+		{permissions.KindFileWrite, "/work/secret", false},
+		{permissions.KindFileRead, "/srv/app.v1/rel/a.go", true},
+		{permissions.KindFileRead, "/srv/app.v1/.env", false},
+		{permissions.KindFileRead, "/abs/only", true},
+		{permissions.KindFileRead, "/srv/app.v1/data/cfg.json", true},
+		{permissions.KindFileRead, "/srv/appXv1/data/cfg.json", false},
+		{permissions.KindFileRead, "/abs/re", true},
+		{permissions.KindFileWrite, "/srv/app.v1/locked/x", false},
+	} {
+		assertFileCheck(t, pol, []string{"tool"}, tc.op, tc.path, tc.want)
+	}
+}

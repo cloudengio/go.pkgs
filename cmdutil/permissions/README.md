@@ -487,6 +487,65 @@ it does not yet exist.
 
 
 ```go
+func (c *Config) AllowExecGlob(cwd string, globs ...string)
+```
+AllowExecGlob appends exec_glob(globs...) to every action in c.Allow.
+When cwd is non-empty, relative globs are resolved against cwd.
+
+
+```go
+func (c *Config) AllowExecRegex(cwd string, patterns ...string)
+```
+AllowExecRegex appends exec_regex(patterns...) to every action in c.Allow.
+When cwd is non-empty, relative patterns are prefixed with the escaped cwd.
+
+
+```go
+func (c *Config) AllowFileGlob(cwd string, ops []string, globs ...string)
+```
+AllowFileGlob appends allow glob expressions for each op in ops
+(KindFileRead, KindFileWrite, KindFileExec) to every action in c.Allow.
+When cwd is non-empty, relative globs are resolved against cwd.
+
+
+```go
+func (c *Config) AllowFileRegex(cwd string, ops []string, patterns ...string)
+```
+AllowFileRegex appends allow regex expressions for each op in ops
+(KindFileRead, KindFileWrite, KindFileExec) to every action in c.Allow.
+When cwd is non-empty, patterns that are not already anchored at or starting
+with "/" have the escaped cwd prefix prepended.
+
+
+```go
+func (c *Config) AllowReadGlob(cwd string, globs ...string)
+```
+AllowReadGlob appends read_glob(globs...) to every action in c.Allow.
+When cwd is non-empty, relative globs are resolved against cwd.
+
+
+```go
+func (c *Config) AllowReadRegex(cwd string, patterns ...string)
+```
+AllowReadRegex appends read_regex(patterns...) to every action in c.Allow.
+When cwd is non-empty, relative patterns are prefixed with the escaped cwd.
+
+
+```go
+func (c *Config) AllowWriteGlob(cwd string, globs ...string)
+```
+AllowWriteGlob appends write_glob(globs...) to every action in c.Allow.
+When cwd is non-empty, relative globs are resolved against cwd.
+
+
+```go
+func (c *Config) AllowWriteRegex(cwd string, patterns ...string)
+```
+AllowWriteRegex appends write_regex(patterns...) to every action in c.Allow.
+When cwd is non-empty, relative patterns are prefixed with the escaped cwd.
+
+
+```go
 func (c *Config) Clone() *Config
 ```
 Clone returns a deep copy of c so a base Config can be extended per
@@ -508,6 +567,65 @@ should say so the first time it compiles anything, rather than at whichever
 configuration first happens to use it. A program with no means of enforcing
 part of it registers UnsupportedFuncs for those groups, and they are then
 refused explicitly instead of being unimplemented silently.
+
+
+```go
+func (c *Config) DenyExecGlob(cwd string, globs ...string)
+```
+DenyExecGlob appends !exec_glob(globs...) to every action in c.Allow.
+When cwd is non-empty, relative globs are resolved against cwd.
+
+
+```go
+func (c *Config) DenyExecRegex(cwd string, patterns ...string)
+```
+DenyExecRegex appends !exec_regex(patterns...) to every action in c.Allow.
+When cwd is non-empty, relative patterns are prefixed with the escaped cwd.
+
+
+```go
+func (c *Config) DenyFileGlob(cwd string, ops []string, globs ...string)
+```
+DenyFileGlob appends negated glob expressions for each op in ops
+(KindFileRead, KindFileWrite, KindFileExec) to every action in c.Allow.
+When cwd is non-empty, relative globs are resolved against cwd.
+
+
+```go
+func (c *Config) DenyFileRegex(cwd string, ops []string, patterns ...string)
+```
+DenyFileRegex appends negated regex expressions for each op in ops
+(KindFileRead, KindFileWrite, KindFileExec) to every action in c.Allow.
+When cwd is non-empty, patterns that are not already anchored at or starting
+with "/" have the escaped cwd prefix prepended.
+
+
+```go
+func (c *Config) DenyReadGlob(cwd string, globs ...string)
+```
+DenyReadGlob appends !read_glob(globs...) to every action in c.Allow.
+When cwd is non-empty, relative globs are resolved against cwd.
+
+
+```go
+func (c *Config) DenyReadRegex(cwd string, patterns ...string)
+```
+DenyReadRegex appends !read_regex(patterns...) to every action in c.Allow.
+When cwd is non-empty, relative patterns are prefixed with the escaped cwd.
+
+
+```go
+func (c *Config) DenyWriteGlob(cwd string, globs ...string)
+```
+DenyWriteGlob appends !write_glob(globs...) to every action in c.Allow.
+When cwd is non-empty, relative globs are resolved against cwd.
+
+
+```go
+func (c *Config) DenyWriteRegex(cwd string, patterns ...string)
+```
+DenyWriteRegex appends !write_regex(patterns...) to every action in c.Allow.
+When cwd is non-empty, relative patterns are prefixed with the escaped cwd.
 
 
 ```go
