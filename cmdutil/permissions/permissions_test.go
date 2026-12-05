@@ -927,3 +927,42 @@ func TestNameOrMatchFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestParseCommandLine(t *testing.T) {
+	for _, bad := range [][]string{nil, {}, {""}, {"no-such-executable-anywhere-12345"}} {
+		if _, err := permissions.ParseCommandLine(bad); err == nil {
+			t.Errorf("ParseCommandLine(%v): expected error", bad)
+		}
+	}
+
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "mytool")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+
+	in := []string{"mytool", "--flag", "arg"}
+	got, err := permissions.ParseCommandLine(in)
+	if err != nil {
+		t.Fatalf("ParseCommandLine(PATH): %v", err)
+	}
+	if !filepath.IsAbs(got[0]) || got[0] != bin || !slices.Equal(got[1:], in[1:]) {
+		t.Errorf("got %v, want [%s --flag arg]", got, bin)
+	}
+	if in[0] != "mytool" {
+		t.Errorf("input slice mutated: %v", in)
+	}
+
+	t.Chdir(dir)
+	relGot, err := permissions.ParseCommandLine([]string{filepath.Join(".", "mytool"), "x"})
+	if err != nil {
+		t.Fatalf("ParseCommandLine(relative): %v", err)
+	}
+	if !filepath.IsAbs(relGot[0]) || relGot[0] != bin || !slices.Equal(relGot[1:], []string{"x"}) {
+		t.Errorf("got %v, want [%s x]", relGot, bin)
+	}
+}

@@ -312,6 +312,14 @@ func Of[T any](perms []Permission) []T
 ```
 Of returns every Permission in perms that implements or has concrete type T.
 
+### Func ParseCommandLine
+```go
+func ParseCommandLine(args []string) ([]string, error)
+```
+ParseCommandLine resolves args[0] using exec.LookPath, ensures the resulting
+path is absolute, and returns a copy of args with args[0] replaced by the
+resolved path.
+
 ### Func Register
 ```go
 func Register[T Permission](r *Registry, key string, factory registry.New[T])

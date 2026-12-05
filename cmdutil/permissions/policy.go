@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -453,6 +455,26 @@ func resolveGlobCall(name string, args []string) (string, []string, error) {
 		regexArgs[i] = g.Regex()
 	}
 	return target, regexArgs, nil
+}
+
+// ParseCommandLine resolves args[0] using exec.LookPath, ensures the resulting
+// path is absolute, and returns a copy of args with args[0] replaced by the
+// resolved path.
+func ParseCommandLine(args []string) ([]string, error) {
+	if len(args) == 0 || args[0] == "" {
+		return nil, errors.New("command line must not be empty")
+	}
+	exe, err := exec.LookPath(args[0])
+	if err != nil {
+		return nil, err
+	}
+	abs, err := filepath.Abs(exe)
+	if err != nil {
+		return nil, err
+	}
+	out := slices.Clone(args)
+	out[0] = abs
+	return out, nil
 }
 
 // CheckAction evaluates argv against the policy's deny actions and then its
