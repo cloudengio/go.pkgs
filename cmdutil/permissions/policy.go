@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -408,7 +410,7 @@ func (comp *compiler) compileUse(ctx context.Context, ps *permissionSet, expr pa
 // compilePermission creates the Permission for expr and reports whether it is
 // a deny rule.
 func (comp *compiler) compilePermission(ctx context.Context, expr parsedExpr, raw string) (Permission, bool, error) {
-	funcName, funcArgs, err := resolveGlobCall(expr.name, expr.args)
+	funcName, funcArgs, isDeny, err := resolveFuncCall(expr, raw)
 	if err != nil {
 		return nil, false, fmt.Errorf("%q: %w", raw, err)
 	}
@@ -426,7 +428,25 @@ func (comp *compiler) compilePermission(ctx context.Context, expr parsedExpr, ra
 	if err := perm.Args(funcArgs...); err != nil {
 		return nil, false, fmt.Errorf("%q: %w", raw, err)
 	}
-	return perm, expr.deny, nil
+	return perm, isDeny, nil
+}
+
+func resolveFuncCall(expr parsedExpr, raw string) (string, []string, bool, error) {
+	switch expr.name {
+	case "allow", "deny":
+		if len(expr.args) == 0 {
+			return "", nil, false, fmt.Errorf("%s requires at least one regex argument", expr.name)
+		}
+		if expr.name == "deny" && expr.deny {
+			return "", nil, false, fmt.Errorf("cannot negate deny in %q", raw)
+		}
+		return FuncAction, expr.args, expr.deny || expr.name == "deny", nil
+	}
+	target, regexArgs, err := resolveGlobCall(expr.name, expr.args)
+	if err != nil {
+		return "", nil, false, err
+	}
+	return target, regexArgs, expr.deny, nil
 }
 
 func resolveGlobCall(name string, args []string) (string, []string, error) {
@@ -453,6 +473,26 @@ func resolveGlobCall(name string, args []string) (string, []string, error) {
 		regexArgs[i] = g.Regex()
 	}
 	return target, regexArgs, nil
+}
+
+// ParseCommandLine resolves args[0] using exec.LookPath, ensures the resulting
+// path is absolute, and returns a copy of args with args[0] replaced by the
+// resolved path.
+func ParseCommandLine(args []string) ([]string, error) {
+	if len(args) == 0 || args[0] == "" {
+		return nil, errors.New("command line must not be empty")
+	}
+	exe, err := exec.LookPath(args[0])
+	if err != nil {
+		return nil, err
+	}
+	abs, err := filepath.Abs(exe)
+	if err != nil {
+		return nil, err
+	}
+	out := slices.Clone(args)
+	out[0] = abs
+	return out, nil
 }
 
 // CheckAction evaluates argv against the policy's deny actions and then its

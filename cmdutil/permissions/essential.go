@@ -109,11 +109,11 @@ func essentialFunc(name string) (EssentialFunc, bool) {
 	return EssentialFunc{}, false
 }
 
-// isReserved reports whether name is a built-in directive or environment
-// function handled directly by Config.Compile that cannot be registered or
-// overridden via a Registry.
+// isReserved reports whether name is a built-in directive (use, and the allow
+// and deny aliases for action) or environment function handled directly by
+// Config.Compile that cannot be registered or overridden via a Registry.
 func isReserved(name string) bool {
-	return name == "use" || isEnvFunc(name)
+	return name == "use" || name == "allow" || name == "deny" || isEnvFunc(name)
 }
 
 // EssentialGroups returns the groups of EssentialFuncs, in the order they

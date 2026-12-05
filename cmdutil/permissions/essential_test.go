@@ -680,6 +680,8 @@ func assertPanics(t *testing.T, name string, fn func()) {
 func TestReservedFuncs(t *testing.T) {
 	reserved := []string{
 		"use",
+		"allow",
+		"deny",
 		permissions.FuncEnvNew,
 		permissions.FuncEnvAllow,
 		permissions.FuncEnvRemove,

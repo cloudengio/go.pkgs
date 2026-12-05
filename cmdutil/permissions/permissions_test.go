@@ -927,3 +927,195 @@ func TestNameOrMatchFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestParseCommandLine(t *testing.T) {
+	for _, bad := range [][]string{nil, {}, {""}, {"no-such-executable-anywhere-12345"}} {
+		if _, err := permissions.ParseCommandLine(bad); err == nil {
+			t.Errorf("ParseCommandLine(%v): expected error", bad)
+		}
+	}
+
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "mytool")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+
+	in := []string{"mytool", "--flag", "arg"}
+	got, err := permissions.ParseCommandLine(in)
+	if err != nil {
+		t.Fatalf("ParseCommandLine(PATH): %v", err)
+	}
+	if !filepath.IsAbs(got[0]) || got[0] != bin || !slices.Equal(got[1:], in[1:]) {
+		t.Errorf("got %v, want [%s --flag arg]", got, bin)
+	}
+	if in[0] != "mytool" {
+		t.Errorf("input slice mutated: %v", in)
+	}
+
+	t.Chdir(dir)
+	relGot, err := permissions.ParseCommandLine([]string{filepath.Join(".", "mytool"), "x"})
+	if err != nil {
+		t.Fatalf("ParseCommandLine(relative): %v", err)
+	}
+	if !filepath.IsAbs(relGot[0]) || relGot[0] != bin || !slices.Equal(relGot[1:], []string{"x"}) {
+		t.Errorf("got %v, want [%s x]", relGot, bin)
+	}
+}
+
+func TestConfigFileHelpers(t *testing.T) {
+	cfg, err := permissions.ParseYAML([]byte("allow:\n  - match: '^tool$'\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// No-op when args or ops are empty.
+	cfg.AllowReadGlob("")
+	cfg.AllowFileGlob("", nil, "/tmp/**")
+
+	cfg.AllowReadGlob("", "/src/**")
+	cfg.DenyReadGlob("", "/src/.git/**")
+	cfg.AllowWriteGlob("", "/tmp/out")
+	cfg.DenyWriteGlob("", "/tmp/out/locked")
+	cfg.AllowExecGlob("", "/usr/bin/*")
+	cfg.DenyExecGlob("", "/usr/bin/sudo")
+	cfg.AllowReadRegex("", `^/etc/hosts$`)
+	cfg.DenyReadRegex("", `^/etc/shadow$`)
+	cfg.AllowWriteRegex("", `^/var/tmp/.*$`)
+	cfg.DenyWriteRegex("", `^/var/tmp/keep$`)
+	cfg.AllowExecRegex("", `^/opt/bin/run$`)
+	cfg.DenyExecRegex("", `^/opt/bin/bad$`)
+	cfg.AllowFileGlob("", []string{permissions.KindFileRead, permissions.KindFileWrite}, "/work/**")
+	cfg.DenyFileRegex("", []string{permissions.KindFileRead, permissions.KindFileWrite}, `^/work/secret$`)
+
+	// Relative paths/patterns with cwd (including regex metacharacters in cwd),
+	// while absolute paths/patterns remain unchanged.
+	cwd := "/srv/app.v1"
+	cfg.AllowReadGlob(cwd, "rel/**", "/abs/only")
+	cfg.DenyReadGlob(cwd, ".env")
+	cfg.AllowReadRegex(cwd, `^data/.*\.json$`, `^/abs/re$`)
+	cfg.DenyWriteRegex(cwd, `locked/.*`)
+
+	pol, err := cfg.Compile(t.Context(), permissions.DefaultRegistry(), testRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		op   string
+		path string
+		want bool
+	}{
+		{permissions.KindFileRead, "/src/main.go", true},
+		{permissions.KindFileRead, "/src/.git/config", false},
+		{permissions.KindFileWrite, "/tmp/out", true},
+		{permissions.KindFileWrite, "/tmp/out/locked", false},
+		{permissions.KindFileExec, "/usr/bin/env", true},
+		{permissions.KindFileExec, "/usr/bin/sudo", false},
+		{permissions.KindFileRead, "/etc/hosts", true},
+		{permissions.KindFileRead, "/etc/shadow", false},
+		{permissions.KindFileWrite, "/var/tmp/a", true},
+		{permissions.KindFileWrite, "/var/tmp/keep", false},
+		{permissions.KindFileExec, "/opt/bin/run", true},
+		{permissions.KindFileExec, "/opt/bin/bad", false},
+		{permissions.KindFileRead, "/work/file.txt", true},
+		{permissions.KindFileWrite, "/work/file.txt", true},
+		{permissions.KindFileRead, "/work/secret", false},
+		{permissions.KindFileWrite, "/work/secret", false},
+		{permissions.KindFileRead, "/srv/app.v1/rel/a.go", true},
+		{permissions.KindFileRead, "/srv/app.v1/.env", false},
+		{permissions.KindFileRead, "/abs/only", true},
+		{permissions.KindFileRead, "/srv/app.v1/data/cfg.json", true},
+		{permissions.KindFileRead, "/srv/appXv1/data/cfg.json", false},
+		{permissions.KindFileRead, "/abs/re", true},
+		{permissions.KindFileWrite, "/srv/app.v1/locked/x", false},
+	} {
+		assertFileCheck(t, pol, []string{"tool"}, tc.op, tc.path, tc.want)
+	}
+}
+
+func TestActionAliasesAndTildeNegation(t *testing.T) {
+	ctx := t.Context()
+	// Unquoted ~action, deny, and allow in YAML without needing YAML tag quoting.
+	cfg, err := permissions.ParseYAML([]byte(`
+allow:
+  - match: '^runner$'
+    permissions:
+      - allow('^git\s+')
+      - ~action('^git\s+push\b')
+      - deny('^git\s+reset\b')
+      - ~allow('^git\s+rebase\b')
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol, err := compile(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		argv []string
+		want bool
+	}{
+		{[]string{"git", "status"}, true},
+		{[]string{"git", "push", "origin"}, false},
+		{[]string{"git", "reset", "--hard"}, false},
+		{[]string{"git", "rebase", "main"}, false},
+	} {
+		allowed, _ := permitsFresh(t, pol, []string{"runner"}, actionRequest{Argv: tc.argv})
+		if allowed != tc.want {
+			t.Errorf("%v: got %v, want %v", tc.argv, allowed, tc.want)
+		}
+	}
+
+	// Negating deny() is rejected.
+	badCfg, err := permissions.ParseYAML([]byte("allow:\n  - match: ls\n    permissions: [\"!deny('x')\"]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := compile(ctx, badCfg); err == nil {
+		t.Error("expected error for negated deny()")
+	}
+}
+
+func TestConfigRegexCWDGroupsAlternation(t *testing.T) {
+	cfg, err := permissions.ParseYAML([]byte("allow:\n  - match: '^tool$'\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := []string{permissions.KindFileRead}
+	cfg.AllowFileRegex("/work/", read, ".*")
+	cfg.DenyFileRegex("/work", read, "secret|key")
+	cfg.DenyFileRegex("/work/../work", read, "^x|y")
+	pol, err := cfg.Compile(t.Context(), permissions.DefaultRegistry(), testRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]bool{
+		"/work/ok": true, "/work/sub/ok": true,
+		"/work/secret": false, "/work/key": false,
+		"/work/x": false, "/work/y": false,
+		// Patterns match the whole path, so only the files directly in /work
+		// are denied; and nothing outside of /work is allowed at all.
+		"/work/sub/key": true, "/work/zy": true,
+		"/other/key": false, "key": false,
+	} {
+		assertFileCheck(t, pol, []string{"tool"}, permissions.KindFileRead, p, want)
+	}
+}
+
+func TestAliasNeedsArguments(t *testing.T) {
+	for _, e := range []string{"allow()", "deny()", "~allow()"} {
+		cfg := &permissions.Config{Allow: []permissions.ActionSpec{{
+			Match: permissions.ActionMatch{Command: "^ls$"}, Permissions: []string{e},
+		}}}
+		_, err := compile(t.Context(), cfg)
+		if err == nil || !strings.Contains(err.Error(), "requires at least one regex argument") {
+			t.Errorf("%v: got %v", e, err)
+		}
+	}
+}
