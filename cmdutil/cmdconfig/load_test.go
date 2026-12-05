@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"cloudeng.io/cmdutil/cmdconfig"
+	"cloudeng.io/cmdutil/cmdjson"
 	"cloudeng.io/cmdutil/cmdyaml"
 	"cloudeng.io/cmdutil/envfile"
 )
@@ -213,5 +214,72 @@ func TestLoadSetDefaults(t *testing.T) {
 	}
 	if _, err := cmdconfig.Load(context.Background(), &bad, &ffBad, spec); err == nil || bad.Name != "" {
 		t.Errorf("got %+v, %v", bad, err)
+	}
+}
+
+func TestLoadJSONAndOrder(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	writeFile(t, dir, "vars.env", "VAL=fromenv\n")
+	writeFile(t, dir, "a.yaml", "name: ${VAL}\nyaml_only: y\nshared: from-a-yaml\n")
+	writeFile(t, dir, "b.json", `{"name": "${MISSING}", "json_only": "j", "shared": "from-b-json"}`)
+	writeFile(t, dir, "c.yaml", "shared: from-c-yaml\n")
+
+	type orderCfg struct {
+		Name     string `yaml:"name" json:"name"`
+		YAMLOnly string `yaml:"yaml_only" json:"yaml_only"`
+		JSONOnly string `yaml:"json_only" json:"json_only"`
+		Shared   string `yaml:"shared" json:"shared"`
+	}
+
+	var ff cmdconfig.FilesFlag
+	if err := ff.Set("vars.env,a.yaml,b.json,c.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	spec := cmdconfig.Spec{Path: cmdconfig.SearchPath("order")}
+
+	for _, tc := range []struct {
+		order    string
+		want     orderCfg
+		wantName string
+	}{
+		{
+			order: "yaml,json",
+			want:  orderCfg{Name: "", YAMLOnly: "y", JSONOnly: "j", Shared: "from-b-json"},
+		},
+		{
+			order: "json,yaml",
+			want:  orderCfg{Name: "fromenv", YAMLOnly: "y", JSONOnly: "j", Shared: "from-c-yaml"},
+		},
+		{
+			order: "yaml",
+			want:  orderCfg{Name: "fromenv", YAMLOnly: "y", JSONOnly: "", Shared: "from-c-yaml"},
+		},
+		{
+			order: "json",
+			want:  orderCfg{Name: "", YAMLOnly: "", JSONOnly: "j", Shared: "from-b-json"},
+		},
+		{
+			order: "-",
+			want:  orderCfg{Name: "", YAMLOnly: "y", JSONOnly: "j", Shared: "from-c-yaml"},
+		},
+	} {
+		var cfg orderCfg
+		opts := cmdconfig.LoadOptions{
+			YAML:  []cmdyaml.Option{cmdyaml.WithUnresolvedEmpty()},
+			JSON:  []cmdjson.Option{cmdjson.WithUnresolvedEmpty()},
+			Order: tc.order,
+		}
+		if _, err := cmdconfig.LoadWithOptions(context.Background(), &cfg, &ff, spec, opts); err != nil {
+			t.Fatalf("order %q: %v", tc.order, err)
+		}
+		if cfg != tc.want {
+			t.Errorf("order %q: got %+v, want %+v", tc.order, cfg, tc.want)
+		}
+	}
+
+	var bad orderCfg
+	if _, err := cmdconfig.LoadWithOptions(context.Background(), &bad, &ff, spec, cmdconfig.LoadOptions{Order: "toml"}); err == nil {
+		t.Fatal("expected error for unsupported parse order")
 	}
 }

@@ -6,11 +6,14 @@ package cmdconfig
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"cloudeng.io/cmdutil"
+	"cloudeng.io/cmdutil/cmdjson"
 	"cloudeng.io/cmdutil/cmdyaml"
 	"cloudeng.io/cmdutil/subcmd"
 )
@@ -27,12 +30,17 @@ type ConfigHook[T any] struct {
 	// Spec determines how the files are located.
 	Spec Spec
 	// Initial is the value of the configuration before the files are parsed
-	// into it, and the value that is used if there are none.
+	// into it, and the value that is used if there are none. It is copied
+	// shallowly, so any maps or slices that it holds are modified by parsing.
 	Initial T
-	// Required causes it to be an error for there to be no YAML file.
+	// Required causes it to be an error for there to be no configuration file.
 	Required bool
-	// ParseOptions are passed to Load.
-	ParseOptions []cmdyaml.Option
+	// YAMLParseOptions are passed to LoadWithOptions for YAML files.
+	YAMLParseOptions []cmdyaml.Option
+	// JSONParseOptions are passed to LoadWithOptions for JSON files.
+	JSONParseOptions []cmdjson.Option
+	// ParseOrder is LoadOptions.Order.
+	ParseOrder string
 	// ValidateFields causes cmdyaml.ValidateFields to be called, before the
 	// Validate method of the configuration, if it has one.
 	ValidateFields bool
@@ -56,20 +64,28 @@ func (h ConfigHook[T]) Run(ctx context.Context) (context.Context, string, subcmd
 	}
 	postHook := func(context.Context) (string, error) { return id, nil }
 	cfg := h.Initial
-	loc, err := Load(ctx, &cfg, h.Files, h.Spec, h.ParseOptions...)
+	loc, err := LoadWithOptions(ctx, &cfg, h.Files, h.Spec, LoadOptions{
+		YAML:  h.YAMLParseOptions,
+		JSON:  h.JSONParseOptions,
+		Order: h.ParseOrder,
+	})
 	if err != nil {
-		if loc == nil {
+		var pe *parseError
+		if loc == nil || !errors.As(err, &pe) {
 			return ctx, id, postHook, err
 		}
-		return ctx, id, postHook, fmt.Errorf("failed to read the configuration file(s) %v: %w\nedit that file to correct it", strings.Join(loc.YAML, ", "), err)
+		files, _ := loc.ConfigFiles(h.ParseOrder)
+		return ctx, id, postHook, fmt.Errorf("failed to read the configuration file(s) %v: %w\nedit that file to correct it", strings.Join(files, ", "), err)
 	}
-	if len(loc.YAML) == 0 && h.Required {
+	files, _ := loc.ConfigFiles(h.ParseOrder)
+	if len(files) == 0 && h.Required {
+		wanted := slices.Concat(h.Files.Files(FileTypeYAML, false), h.Files.Files(FileTypeJSON, false))
 		return ctx, id, postHook, fmt.Errorf("no configuration file found, looked for %v in any of %v",
-			strings.Join(h.Files.Files(FileTypeYAML, false), ", "), strings.Join(filepath.SplitList(loc.SearchPath), ", "))
+			strings.Join(wanted, ", "), strings.Join(filepath.SplitList(loc.SearchPath), ", "))
 	}
-	if len(loc.YAML) > 0 {
+	if len(files) > 0 {
 		if err := h.validate(&cfg); err != nil {
-			return ctx, id, postHook, fmt.Errorf("the configuration file(s) %v is invalid: %w\nedit that file to correct it", strings.Join(loc.YAML, ", "), err)
+			return ctx, id, postHook, fmt.Errorf("the configuration in file(s) %v is invalid: %w\nedit that file to correct it", strings.Join(files, ", "), err)
 		}
 	}
 	ctx = cmdutil.ContextWithValue(ctx, cfg)

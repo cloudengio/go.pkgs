@@ -45,7 +45,7 @@ func (c ConfigCommands[T]) output() io.Writer {
 // Show writes the configuration of type T carried by ctx, using
 // cmdutil.ContextWithValue, as YAML preceded by comments naming the files
 // that it was read from if the context carries the *Located
-// for them.
+// for them, see Located.ConfigFiles.
 func (c ConfigCommands[T]) Show(ctx context.Context, _ any, _ []string) error {
 	cfg, ok := cmdutil.ContextValue[T](ctx)
 	if !ok {
@@ -57,10 +57,11 @@ func (c ConfigCommands[T]) Show(ctx context.Context, _ any, _ []string) error {
 	}
 	w := c.output()
 	if loc, ok := cmdutil.ContextValue[*Located](ctx); ok && loc != nil {
-		if len(loc.YAML) == 0 {
+		files, _ := loc.ConfigFiles(loc.ParseOrder)
+		if len(files) == 0 {
 			fmt.Fprintln(w, "# Configuration file: none")
 		}
-		for _, f := range loc.YAML {
+		for _, f := range files {
 			fmt.Fprintf(w, "# Configuration file: %s\n", f)
 		}
 		for _, f := range loc.Env {

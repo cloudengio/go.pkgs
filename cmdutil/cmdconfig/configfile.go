@@ -105,7 +105,8 @@ func dedup(dirs []string) []string {
 //     caller can attempt to open it and handle the error.
 //  2. For each directory in path, the following are checked in order:
 //     a. dir/name<suffix> for each suffix
-//     b. dir/.name<suffix> for each suffix
+//     b. dir/.name<suffix> for each suffix, where any directory part of name
+//     precedes the '.', ie. dir/sub/.name for sub/name
 //
 // 3. If no matching file is found, an empty string is returned.
 //
@@ -121,10 +122,11 @@ func LocateFilePath(name, path string, suffixes ...string) string {
 		return locateAbsConfigFile(name)
 	}
 	base, suffixes := baseAndSuffixes(name, suffixes)
+	subdir, leaf := filepath.Split(base)
 	for _, dir := range filepath.SplitList(path) {
 		for _, prefix := range []string{"", "."} {
 			for _, suffix := range suffixes {
-				file := filepath.Join(dir, prefix+base+suffix)
+				file := filepath.Join(dir, subdir, prefix+leaf+suffix)
 				if _, err := os.Stat(file); err == nil {
 					return file
 				}
@@ -245,6 +247,10 @@ func (t FileType) String() string {
 	return fmt.Sprintf("FileType(%d)", int(t))
 }
 
+// isConfig reports whether t is a type of file that is parsed into a
+// configuration, as opposed to an environment variables file.
+func (t FileType) isConfig() bool { return t == FileTypeYAML || t == FileTypeJSON }
+
 // typeOf returns the type of file that name is, from its suffix.
 func typeOf(name string) (FileType, bool) {
 	for typ, suffixes := range fileTypeSuffixes {
@@ -266,6 +272,7 @@ type FilesFlag struct {
 	yamlFiles fileSpec
 	envFiles  fileSpec
 	jsonFiles fileSpec
+	ordered   fileSpec
 }
 
 func (f *FilesFlag) spec(typ FileType) *fileSpec {
@@ -280,22 +287,46 @@ func (f *FilesFlag) spec(typ FileType) *fileSpec {
 	return nil
 }
 
-// Set parses a comma-separated list of file paths and categorizes them
-// into YAML, .env, and JSON files based on their suffixes. The flag
-// may be repeated on the command line.
-func (f *FilesFlag) Set(vals string) error {
+// forEachFile calls fn with the type and name of each file in the
+// comma-separated list vals, as determined by its suffix. Files with an
+// unsupported suffix are ignored, or an error if strict.
+func forEachFile(vals string, strict bool, fn func(typ FileType, name string)) error {
 	for v := range strings.SplitSeq(vals, ",") {
 		if v = strings.TrimSpace(v); v == "" {
 			continue
 		}
 		typ, ok := typeOf(v)
-		if !ok {
+		switch {
+		case ok:
+			fn(typ, v)
+		case strict:
 			return fmt.Errorf("unsupported file type: %s", v)
 		}
-		s := f.spec(typ)
-		s.values = append(s.values, v)
 	}
 	return nil
+}
+
+func (f *FilesFlag) addValue(typ FileType, name string) {
+	s := f.spec(typ)
+	s.values = append(s.values, name)
+	if typ.isConfig() {
+		f.ordered.values = append(f.ordered.values, name)
+	}
+}
+
+func (f *FilesFlag) addDefault(typ FileType, name string) {
+	s := f.spec(typ)
+	s.defaults = append(s.defaults, name)
+	if typ.isConfig() {
+		f.ordered.defaults = append(f.ordered.defaults, name)
+	}
+}
+
+// Set parses a comma-separated list of file paths and categorizes them
+// into YAML, .env, and JSON files based on their suffixes. The flag
+// may be repeated on the command line.
+func (f *FilesFlag) Set(vals string) error {
+	return forEachFile(vals, true, f.addValue)
 }
 
 // SetDefault replaces the default files with the comma-separated list of
@@ -304,20 +335,13 @@ func (f *FilesFlag) Set(vals string) error {
 // DefaultValues, and so is idempotent.
 func (f *FilesFlag) SetDefault(vals string) error {
 	var defaults FilesFlag
-	for v := range strings.SplitSeq(vals, ",") {
-		if v = strings.TrimSpace(v); v == "" {
-			continue
-		}
-		typ, ok := typeOf(v)
-		if !ok {
-			return fmt.Errorf("unsupported file type: %s", v)
-		}
-		s := defaults.spec(typ)
-		s.values = append(s.values, v)
+	if err := forEachFile(vals, true, defaults.addValue); err != nil {
+		return err
 	}
 	f.yamlFiles.defaults = defaults.yamlFiles.values
 	f.envFiles.defaults = defaults.envFiles.values
 	f.jsonFiles.defaults = defaults.jsonFiles.values
+	f.ordered.defaults = defaults.ordered.values
 	return nil
 }
 
@@ -325,12 +349,7 @@ func (f *FilesFlag) SetDefault(vals string) error {
 // does, to the default files. Files with an unsupported suffix are ignored.
 func (f *FilesFlag) SetDefaults(files ...string) {
 	for _, file := range files {
-		for v := range strings.SplitSeq(file, ",") {
-			if typ, ok := typeOf(strings.TrimSpace(v)); ok {
-				s := f.spec(typ)
-				s.defaults = append(s.defaults, strings.TrimSpace(v))
-			}
-		}
+		_ = forEachFile(file, false, f.addDefault)
 	}
 }
 
@@ -340,9 +359,10 @@ func (f *FilesFlag) DefaultValues() string {
 	return strings.Join(slices.Concat(f.yamlFiles.defaults, f.envFiles.defaults, f.jsonFiles.defaults), ",")
 }
 
-// String implements flag.Value, and returns the files that were set.
+// String implements flag.Value, and returns the files that were set, with the
+// YAML and JSON files in the order they were set.
 func (f *FilesFlag) String() string {
-	return strings.Join(slices.Concat(f.yamlFiles.values, f.envFiles.values, f.jsonFiles.values), ",")
+	return strings.Join(slices.Concat(f.ordered.values, f.envFiles.values), ",")
 }
 
 // Files returns a copy of the list of files of the specified type set in the
@@ -395,19 +415,36 @@ type Spec struct {
 // Located is the result of locating the files of a FilesFlag.
 type Located struct {
 	YAML, Env, JSON []string
+	// Ordered holds the located YAML and JSON files in the order they appeared
+	// in the FilesFlag. It is used only for the "-" parse order, in which any
+	// file in YAML or JSON that is missing from it, such as one added by the
+	// caller, is parsed after those that are present, YAML first, and any file
+	// that is no longer in YAML or JSON is skipped.
+	Ordered []string
 	// SearchPath is the path that the files were searched for in.
 	SearchPath string
+	// ParseOrder is the order, see LoadOptions.Order, that the files were most
+	// recently loaded with.
+	ParseOrder string
+}
+
+// slot returns the files of the specified type.
+func (l *Located) slot(typ FileType) *[]string {
+	switch typ {
+	case FileTypeYAML:
+		return &l.YAML
+	case FileTypeEnv:
+		return &l.Env
+	case FileTypeJSON:
+		return &l.JSON
+	}
+	return nil
 }
 
 // Files returns the files of the specified type.
 func (l *Located) Files(typ FileType) []string {
-	switch typ {
-	case FileTypeYAML:
-		return l.YAML
-	case FileTypeEnv:
-		return l.Env
-	case FileTypeJSON:
-		return l.JSON
+	if s := l.slot(typ); s != nil {
+		return *s
 	}
 	return nil
 }
@@ -437,16 +474,25 @@ func (f *FilesFlag) Locate(spec Spec) (*Located, error) {
 		case !first && specified && len(missing) > 0:
 			return nil, notFound(typ, missing, path)
 		}
-		switch typ {
-		case FileTypeYAML:
-			loc.YAML = files
-		case FileTypeEnv:
-			loc.Env = files
-		case FileTypeJSON:
-			loc.JSON = files
+		*loc.slot(typ) = files
+	}
+	loc.Ordered = f.locateOrdered(path, loc.YAML, loc.JSON)
+	return loc, nil
+}
+
+// locateOrdered returns the located YAML and JSON files that were named in
+// the flag, in the order they were named.
+func (f *FilesFlag) locateOrdered(path string, yamlFiles, jsonFiles []string) []string {
+	located := slices.Concat(yamlFiles, jsonFiles)
+	suffixes := slices.Concat(fileTypeSuffixes[FileTypeYAML], fileTypeSuffixes[FileTypeJSON])
+	found, _ := LocateFilesPath(path, suffixes, f.ordered.usable(false)...)
+	var ordered []string
+	for _, p := range found {
+		if slices.Contains(located, p) && !slices.Contains(ordered, p) {
+			ordered = append(ordered, p)
 		}
 	}
-	return loc, nil
+	return ordered
 }
 
 // names returns the names of the files of the specified type to be located
