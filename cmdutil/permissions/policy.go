@@ -410,7 +410,7 @@ func (comp *compiler) compileUse(ctx context.Context, ps *permissionSet, expr pa
 // compilePermission creates the Permission for expr and reports whether it is
 // a deny rule.
 func (comp *compiler) compilePermission(ctx context.Context, expr parsedExpr, raw string) (Permission, bool, error) {
-	funcName, funcArgs, err := resolveGlobCall(expr.name, expr.args)
+	funcName, funcArgs, isDeny, err := resolveFuncCall(expr, raw)
 	if err != nil {
 		return nil, false, fmt.Errorf("%q: %w", raw, err)
 	}
@@ -428,7 +428,25 @@ func (comp *compiler) compilePermission(ctx context.Context, expr parsedExpr, ra
 	if err := perm.Args(funcArgs...); err != nil {
 		return nil, false, fmt.Errorf("%q: %w", raw, err)
 	}
-	return perm, expr.deny, nil
+	return perm, isDeny, nil
+}
+
+func resolveFuncCall(expr parsedExpr, raw string) (string, []string, bool, error) {
+	switch expr.name {
+	case "allow", "deny":
+		if len(expr.args) == 0 {
+			return "", nil, false, fmt.Errorf("%s requires at least one regex argument", expr.name)
+		}
+		if expr.name == "deny" && expr.deny {
+			return "", nil, false, fmt.Errorf("cannot negate deny in %q", raw)
+		}
+		return FuncAction, expr.args, expr.deny || expr.name == "deny", nil
+	}
+	target, regexArgs, err := resolveGlobCall(expr.name, expr.args)
+	if err != nil {
+		return "", nil, false, err
+	}
+	return target, regexArgs, expr.deny, nil
 }
 
 func resolveGlobCall(name string, args []string) (string, []string, error) {

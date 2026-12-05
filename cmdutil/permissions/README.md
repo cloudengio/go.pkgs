@@ -261,7 +261,8 @@ on the result of Allow.
 func DenyExpr(name string, args ...string) string
 ```
 DenyExpr formats a negated permission expression "!name('arg1', ...)" as per
-Expr.
+Expr. The "~name(...)" form, and the allow(...) and deny(...) aliases for
+action(...) and !action(...), are accepted by Config.Compile as well.
 
 ### Func DenyOf
 ```go
@@ -505,7 +506,8 @@ func (c *Config) AllowFileGlob(cwd string, ops []string, globs ...string)
 ```
 AllowFileGlob appends allow glob expressions for each op in ops
 (KindFileRead, KindFileWrite, KindFileExec) to every action in c.Allow.
-When cwd is non-empty, relative globs are resolved against cwd.
+When cwd is non-empty, relative globs are resolved against cwd, and may
+refer outside of it if they contain "..".
 
 
 ```go
@@ -514,7 +516,9 @@ func (c *Config) AllowFileRegex(cwd string, ops []string, patterns ...string)
 AllowFileRegex appends allow regex expressions for each op in ops
 (KindFileRead, KindFileWrite, KindFileExec) to every action in c.Allow.
 When cwd is non-empty, patterns that are not already anchored at or starting
-with "/" have the escaped cwd prefix prepended.
+with "/" have the escaped cwd prefixed, and are grouped so that alternation
+stays within it. An absolute pattern must therefore start with "/" or "^/",
+a pattern such as "^(/a|/b)$" is taken to be relative.
 
 
 ```go
@@ -588,7 +592,8 @@ func (c *Config) DenyFileGlob(cwd string, ops []string, globs ...string)
 ```
 DenyFileGlob appends negated glob expressions for each op in ops
 (KindFileRead, KindFileWrite, KindFileExec) to every action in c.Allow.
-When cwd is non-empty, relative globs are resolved against cwd.
+When cwd is non-empty, relative globs are resolved against cwd, and may
+refer outside of it if they contain "..".
 
 
 ```go
@@ -597,7 +602,9 @@ func (c *Config) DenyFileRegex(cwd string, ops []string, patterns ...string)
 DenyFileRegex appends negated regex expressions for each op in ops
 (KindFileRead, KindFileWrite, KindFileExec) to every action in c.Allow.
 When cwd is non-empty, patterns that are not already anchored at or starting
-with "/" have the escaped cwd prefix prepended.
+with "/" have the escaped cwd prefixed, and are grouped so that alternation
+stays within it. An absolute pattern must therefore start with "/" or "^/",
+a pattern such as "^(/a|/b)$" is taken to be relative.
 
 
 ```go
@@ -1302,10 +1309,12 @@ for a single character, whereas other escapes such as `\s` and `\.` are
 preserved for the regular expression, so a literal backslash in a pattern is
 written with four backslashes. Quote expressions in YAML as needed.
 
-`!` inverts the meaning of the permission: `action('^git\s+push')` grants
-running that command from this action, whereas `!action('^git\s+push')` denies
-it. A deny always takes precedence over an allow. Expressions that set values
-(`env_set` and `env_file`) cannot be negated.
+`!` or `~` inverts the meaning of the permission: `action('^git\s+push')` grants
+running that command from this action, whereas `!action('^git\s+push')` or
+`~action('^git\s+push')` denies it (`~` avoids YAML's `!` tag quoting).
+`allow(...)` and `deny(...)` are aliases for `action(...)` and `!action(...)`.
+A deny always takes precedence over an allow. Expressions that operate on
+the environment (`env_*`) cannot be negated.
 
 `use('name', ...)` includes the permissions of other named sets. References may
 be nested but not cyclic, and `use` cannot be negated.

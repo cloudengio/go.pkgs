@@ -1037,3 +1037,85 @@ func TestConfigFileHelpers(t *testing.T) {
 		assertFileCheck(t, pol, []string{"tool"}, tc.op, tc.path, tc.want)
 	}
 }
+
+func TestActionAliasesAndTildeNegation(t *testing.T) {
+	ctx := t.Context()
+	// Unquoted ~action, deny, and allow in YAML without needing YAML tag quoting.
+	cfg, err := permissions.ParseYAML([]byte(`
+allow:
+  - match: '^runner$'
+    permissions:
+      - allow('^git\s+')
+      - ~action('^git\s+push\b')
+      - deny('^git\s+reset\b')
+      - ~allow('^git\s+rebase\b')
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol, err := compile(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		argv []string
+		want bool
+	}{
+		{[]string{"git", "status"}, true},
+		{[]string{"git", "push", "origin"}, false},
+		{[]string{"git", "reset", "--hard"}, false},
+		{[]string{"git", "rebase", "main"}, false},
+	} {
+		allowed, _ := permitsFresh(t, pol, []string{"runner"}, actionRequest{Argv: tc.argv})
+		if allowed != tc.want {
+			t.Errorf("%v: got %v, want %v", tc.argv, allowed, tc.want)
+		}
+	}
+
+	// Negating deny() is rejected.
+	badCfg, err := permissions.ParseYAML([]byte("allow:\n  - match: ls\n    permissions: [\"!deny('x')\"]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := compile(ctx, badCfg); err == nil {
+		t.Error("expected error for negated deny()")
+	}
+}
+
+func TestConfigRegexCWDGroupsAlternation(t *testing.T) {
+	cfg, err := permissions.ParseYAML([]byte("allow:\n  - match: '^tool$'\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := []string{permissions.KindFileRead}
+	cfg.AllowFileRegex("/work/", read, ".*")
+	cfg.DenyFileRegex("/work", read, "secret|key")
+	cfg.DenyFileRegex("/work/../work", read, "^x|y")
+	pol, err := cfg.Compile(t.Context(), permissions.DefaultRegistry(), testRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]bool{
+		"/work/ok": true, "/work/sub/ok": true,
+		"/work/secret": false, "/work/key": false,
+		"/work/x": false, "/work/y": false,
+		// Patterns match the whole path, so only the files directly in /work
+		// are denied; and nothing outside of /work is allowed at all.
+		"/work/sub/key": true, "/work/zy": true,
+		"/other/key": false, "key": false,
+	} {
+		assertFileCheck(t, pol, []string{"tool"}, permissions.KindFileRead, p, want)
+	}
+}
+
+func TestAliasNeedsArguments(t *testing.T) {
+	for _, e := range []string{"allow()", "deny()", "~allow()"} {
+		cfg := &permissions.Config{Allow: []permissions.ActionSpec{{
+			Match: permissions.ActionMatch{Command: "^ls$"}, Permissions: []string{e},
+		}}}
+		_, err := compile(t.Context(), cfg)
+		if err == nil || !strings.Contains(err.Error(), "requires at least one regex argument") {
+			t.Errorf("%v: got %v", e, err)
+		}
+	}
+}

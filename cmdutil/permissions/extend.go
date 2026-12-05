@@ -21,7 +21,8 @@ func Expr(name string, args ...string) string {
 }
 
 // DenyExpr formats a negated permission expression "!name('arg1', ...)" as
-// per Expr.
+// per Expr. The "~name(...)" form, and the allow(...) and deny(...) aliases
+// for action(...) and !action(...), are accepted by Config.Compile as well.
 func DenyExpr(name string, args ...string) string {
 	return formatExpr(true, name, args...)
 }
@@ -128,32 +129,27 @@ func (c *Config) MergePermissions(src map[string][]string) {
 	}
 }
 
-func fileGlobFunc(op string) string {
-	switch op {
-	case KindFileRead:
-		return FuncReadGlob
-	case KindFileWrite:
-		return FuncWriteGlob
-	case KindFileExec:
-		return FuncExecGlob
-	default:
-		panic(fmt.Sprintf("permissions: unknown file op %q", op))
-	}
+// fileFuncs names the glob and regex permission functions for each file op.
+var fileFuncs = map[string]struct{ glob, regex string }{
+	KindFileRead:  {FuncReadGlob, FuncReadRegex},
+	KindFileWrite: {FuncWriteGlob, FuncWriteRegex},
+	KindFileExec:  {FuncExecGlob, FuncExecRegex},
 }
 
-func fileRegexFunc(op string) string {
-	switch op {
-	case KindFileRead:
-		return FuncReadRegex
-	case KindFileWrite:
-		return FuncWriteRegex
-	case KindFileExec:
-		return FuncExecRegex
-	default:
+func fileGlobFunc(op string) string { return fileFunc(op).glob }
+
+func fileRegexFunc(op string) string { return fileFunc(op).regex }
+
+func fileFunc(op string) struct{ glob, regex string } {
+	f, ok := fileFuncs[op]
+	if !ok {
 		panic(fmt.Sprintf("permissions: unknown file op %q", op))
 	}
+	return f
 }
 
+// resolveGlobWithCWD roots a relative glob at cwd. The result is cleaned, so
+// a glob containing ".." may refer outside of cwd.
 func resolveGlobWithCWD(cwd, g string) string {
 	if cwd == "" || filepath.IsAbs(g) || strings.HasPrefix(g, "/") {
 		return g
@@ -161,19 +157,21 @@ func resolveGlobWithCWD(cwd, g string) string {
 	return path.Join(filepath.ToSlash(cwd), g)
 }
 
+// resolveRegexWithCWD roots a relative regular expression at cwd. The
+// expression is grouped so that alternation stays within cwd.
 func resolveRegexWithCWD(cwd, p string) string {
 	if cwd == "" || strings.HasPrefix(p, "/") || strings.HasPrefix(p, "^/") {
 		return p
 	}
-	cleanCWD := strings.TrimSuffix(filepath.ToSlash(cwd), "/")
-	prefix := regexp.QuoteMeta(cleanCWD) + "/"
-	if cleanCWD == "" {
-		prefix = "/"
+	cleanCWD := path.Clean(filepath.ToSlash(cwd))
+	prefix := "/"
+	if cleanCWD != "/" {
+		prefix = regexp.QuoteMeta(cleanCWD) + "/"
 	}
 	if rest, ok := strings.CutPrefix(p, "^"); ok {
-		return "^" + prefix + rest
+		return "^" + prefix + "(?:" + rest + ")"
 	}
-	return prefix + p
+	return prefix + "(?:" + p + ")"
 }
 
 func (c *Config) addFileExprs(deny bool, fnForOp func(string) string, resolve func(string, string) string, cwd string, ops []string, args ...string) {
@@ -193,14 +191,16 @@ func (c *Config) addFileExprs(deny bool, fnForOp func(string) string, resolve fu
 
 // AllowFileGlob appends allow glob expressions for each op in ops
 // (KindFileRead, KindFileWrite, KindFileExec) to every action in c.Allow.
-// When cwd is non-empty, relative globs are resolved against cwd.
+// When cwd is non-empty, relative globs are resolved against cwd, and may
+// refer outside of it if they contain "..".
 func (c *Config) AllowFileGlob(cwd string, ops []string, globs ...string) {
 	c.addFileExprs(false, fileGlobFunc, resolveGlobWithCWD, cwd, ops, globs...)
 }
 
 // DenyFileGlob appends negated glob expressions for each op in ops
 // (KindFileRead, KindFileWrite, KindFileExec) to every action in c.Allow.
-// When cwd is non-empty, relative globs are resolved against cwd.
+// When cwd is non-empty, relative globs are resolved against cwd, and may
+// refer outside of it if they contain "..".
 func (c *Config) DenyFileGlob(cwd string, ops []string, globs ...string) {
 	c.addFileExprs(true, fileGlobFunc, resolveGlobWithCWD, cwd, ops, globs...)
 }
@@ -208,7 +208,9 @@ func (c *Config) DenyFileGlob(cwd string, ops []string, globs ...string) {
 // AllowFileRegex appends allow regex expressions for each op in ops
 // (KindFileRead, KindFileWrite, KindFileExec) to every action in c.Allow.
 // When cwd is non-empty, patterns that are not already anchored at or starting
-// with "/" have the escaped cwd prefix prepended.
+// with "/" have the escaped cwd prefixed, and are grouped so that alternation
+// stays within it. An absolute pattern must therefore start with "/" or "^/",
+// a pattern such as "^(/a|/b)$" is taken to be relative.
 func (c *Config) AllowFileRegex(cwd string, ops []string, patterns ...string) {
 	c.addFileExprs(false, fileRegexFunc, resolveRegexWithCWD, cwd, ops, patterns...)
 }
@@ -216,7 +218,9 @@ func (c *Config) AllowFileRegex(cwd string, ops []string, patterns ...string) {
 // DenyFileRegex appends negated regex expressions for each op in ops
 // (KindFileRead, KindFileWrite, KindFileExec) to every action in c.Allow.
 // When cwd is non-empty, patterns that are not already anchored at or starting
-// with "/" have the escaped cwd prefix prepended.
+// with "/" have the escaped cwd prefixed, and are grouped so that alternation
+// stays within it. An absolute pattern must therefore start with "/" or "^/",
+// a pattern such as "^(/a|/b)$" is taken to be relative.
 func (c *Config) DenyFileRegex(cwd string, ops []string, patterns ...string) {
 	c.addFileExprs(true, fileRegexFunc, resolveRegexWithCWD, cwd, ops, patterns...)
 }

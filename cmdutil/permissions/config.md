@@ -77,10 +77,12 @@ for a single character, whereas other escapes such as `\s` and `\.` are
 preserved for the regular expression, so a literal backslash in a pattern is
 written with four backslashes. Quote expressions in YAML as needed.
 
-`!` inverts the meaning of the permission: `action('^git\s+push')` grants
-running that command from this action, whereas `!action('^git\s+push')` denies
-it. A deny always takes precedence over an allow. Expressions that set values
-(`env_set` and `env_file`) cannot be negated.
+`!` or `~` inverts the meaning of the permission: `action('^git\s+push')` grants
+running that command from this action, whereas `!action('^git\s+push')` or
+`~action('^git\s+push')` denies it (`~` avoids YAML's `!` tag quoting).
+`allow(...)` and `deny(...)` are aliases for `action(...)` and `!action(...)`.
+A deny always takes precedence over an allow. Expressions that operate on
+the environment (`env_*`) cannot be negated.
 
 `use('name', ...)` includes the permissions of other named sets. References may
 be nested but not cyclic, and `use` cannot be negated.

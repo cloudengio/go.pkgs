@@ -18,7 +18,7 @@ type parsedExpr struct {
 
 // parseExpr parses a permission expression of the form:
 //
-//	[!]func(arg1, arg2, ...)
+//	[!|~]func(arg1, arg2, ...)
 //
 // Arguments may be single-quoted ('...'), double-quoted ("..."), or unquoted
 // tokens not containing commas, parentheses, or quotes. Within quotes, \\ and
@@ -31,7 +31,7 @@ func parseExpr(raw string) (parsedExpr, error) {
 		return parsedExpr{}, fmt.Errorf("empty permission expression")
 	}
 	var deny bool
-	if strings.HasPrefix(s, "!") {
+	if strings.HasPrefix(s, "!") || strings.HasPrefix(s, "~") {
 		deny = true
 		s = strings.TrimSpace(s[1:])
 	}
