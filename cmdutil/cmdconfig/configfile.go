@@ -354,9 +354,10 @@ func (f *FilesFlag) SetDefaults(files ...string) {
 }
 
 // DefaultValues returns a comma-separated string of all default file paths
-// for YAML, .env, and JSON files.
+// for YAML, JSON, and .env files, with the YAML and JSON files in the order
+// they were added.
 func (f *FilesFlag) DefaultValues() string {
-	return strings.Join(slices.Concat(f.yamlFiles.defaults, f.envFiles.defaults, f.jsonFiles.defaults), ",")
+	return strings.Join(slices.Concat(f.ordered.defaults, f.envFiles.defaults), ",")
 }
 
 // String implements flag.Value, and returns the files that were set, with the

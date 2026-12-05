@@ -57,7 +57,10 @@ func (c ConfigCommands[T]) Show(ctx context.Context, _ any, _ []string) error {
 	}
 	w := c.output()
 	if loc, ok := cmdutil.ContextValue[*Located](ctx); ok && loc != nil {
-		files, _ := loc.ConfigFiles(loc.ParseOrder)
+		files, err := loc.ConfigFiles(loc.ParseOrder)
+		if err != nil {
+			return err
+		}
 		if len(files) == 0 {
 			fmt.Fprintln(w, "# Configuration file: none")
 		}

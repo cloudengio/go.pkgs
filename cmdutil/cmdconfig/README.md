@@ -311,7 +311,8 @@ using Locate.
 func (f *FilesFlag) DefaultValues() string
 ```
 DefaultValues returns a comma-separated string of all default file paths for
-YAML, .env, and JSON files.
+YAML, JSON, and .env files, with the YAML and JSON files in the order they
+were added.
 
 
 ```go
