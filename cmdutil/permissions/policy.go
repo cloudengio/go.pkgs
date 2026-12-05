@@ -282,15 +282,64 @@ func (c *Config) Compile(ctx context.Context, regs ...*Registry) (*Policy, error
 		}
 	}
 	seenNames := make(map[string]bool)
-	deny, err := comp.compileActions(ctx, c.Deny, false, seenNames)
-	if err != nil {
+	deny := make([]compiledAction, 0, len(c.Deny))
+	for i, spec := range c.Deny {
+		if err := checkActionName(spec.Name, seenNames); err != nil {
+			return nil, fmt.Errorf("deny[%d] (%s): %w", i, spec.NameOrMatch(), err)
+		}
+		matcher, err := compileActionMatch(spec.Match)
+		if err != nil {
+			return nil, fmt.Errorf("deny[%d] (%s): %w", i, spec.NameOrMatch(), err)
+		}
+		deny = append(deny, compiledAction{name: spec.NameOrMatch(), matcher: matcher})
+	}
+	allowNames := make(map[string]bool, len(c.Allow))
+	for _, spec := range c.Allow {
+		if spec.Name != "" {
+			allowNames[spec.Name] = true
+		}
+	}
+	if err := c.checkApplyPermissions(allowNames, seenNames); err != nil {
 		return nil, err
 	}
-	allow, err := comp.compileActions(ctx, c.Allow, true, seenNames)
+	allow, err := comp.compileAllow(ctx, c.Allow, seenNames)
 	if err != nil {
 		return nil, err
 	}
 	return &Policy{deny: deny, allow: allow}, nil
+}
+
+// checkApplyPermissions verifies that ApplyPermissions refers only to defined
+// permission sets and to the named allow actions or AllActions.
+func (c *Config) checkApplyPermissions(allowNames, denyNames map[string]bool) error {
+	for _, perm := range slices.Sorted(maps.Keys(c.ApplyPermissions)) {
+		if _, ok := c.Permissions[perm]; !ok {
+			return fmt.Errorf("apply_permissions: unknown named permission %q", perm)
+		}
+		for _, target := range c.ApplyPermissions[perm] {
+			switch {
+			case target == AllActions || allowNames[target]:
+			case denyNames[target]:
+				return fmt.Errorf("apply_permissions: %q: %q is a deny action, which has no permissions", perm, target)
+			default:
+				return fmt.Errorf("apply_permissions: %q: unknown allow action %q", perm, target)
+			}
+		}
+	}
+	return nil
+}
+
+// applied returns the use(...) expressions for the permission sets that
+// apply to the allow action called name.
+func (c *Config) applied(name string) []string {
+	var exprs []string
+	for _, perm := range slices.Sorted(maps.Keys(c.ApplyPermissions)) {
+		targets := c.ApplyPermissions[perm]
+		if slices.Contains(targets, AllActions) || (name != "" && slices.Contains(targets, name)) {
+			exprs = append(exprs, Expr("use", perm))
+		}
+	}
+	return exprs
 }
 
 type compiler struct {
@@ -300,28 +349,35 @@ type compiler struct {
 	visiting map[string]bool
 }
 
-func (comp *compiler) compileActions(ctx context.Context, specs []ActionSpec, withPerms bool, seenNames map[string]bool) ([]compiledAction, error) {
+// checkActionName rejects reserved and duplicate action names.
+func checkActionName(name string, seen map[string]bool) error {
+	if name == "" {
+		return nil
+	}
+	if name == AllActions {
+		return fmt.Errorf("action name %q is reserved", name)
+	}
+	if seen[name] {
+		return fmt.Errorf("duplicate action name %q", name)
+	}
+	seen[name] = true
+	return nil
+}
+
+func (comp *compiler) compileAllow(ctx context.Context, specs []ActionSpec, seenNames map[string]bool) ([]compiledAction, error) {
 	out := make([]compiledAction, 0, len(specs))
 	for i, spec := range specs {
-		if spec.Name != "" {
-			if seenNames[spec.Name] {
-				return nil, fmt.Errorf("duplicate action name %q", spec.Name)
-			}
-			seenNames[spec.Name] = true
-		}
-		if !withPerms && len(spec.Permissions) > 0 {
-			return nil, fmt.Errorf("action[%d] (%s): deny actions cannot have permissions", i, spec.NameOrMatch())
+		if err := checkActionName(spec.Name, seenNames); err != nil {
+			return nil, fmt.Errorf("action[%d] (%s): %w", i, spec.NameOrMatch(), err)
 		}
 		matcher, err := compileActionMatch(spec.Match)
 		if err != nil {
 			return nil, fmt.Errorf("action[%d] (%s): %w", i, spec.NameOrMatch(), err)
 		}
-		var perms *permissionSet
-		if withPerms {
-			perms, err = comp.compileList(ctx, spec.Permissions)
-			if err != nil {
-				return nil, fmt.Errorf("action[%d] (%s): %w", i, spec.NameOrMatch(), err)
-			}
+		exprs := append(comp.cfg.applied(spec.Name), spec.Permissions...)
+		perms, err := comp.compileList(ctx, exprs)
+		if err != nil {
+			return nil, fmt.Errorf("action[%d] (%s): %w", i, spec.NameOrMatch(), err)
 		}
 		out = append(out, compiledAction{
 			name:    spec.NameOrMatch(),
