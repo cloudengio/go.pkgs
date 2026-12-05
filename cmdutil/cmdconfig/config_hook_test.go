@@ -268,3 +268,46 @@ commands:
 		}
 	})
 }
+
+func TestConfigHookJSONAndOrder(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	writeFile(t, dir, "a.yaml", "name: from-yaml\n")
+	writeFile(t, dir, "b.json", `{"name": "from-json"}`)
+
+	var ff cmdconfig.FilesFlag
+	if err := ff.Set("a.yaml,b.json"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, _, _, err := cmdconfig.ConfigHook[hookConfig]{
+		Files:      &ff,
+		Spec:       cmdconfig.Spec{Path: cmdconfig.SearchPath("hookjson")},
+		Required:   true,
+		ParseOrder: "json,yaml",
+	}.Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, ok := cmdutil.ContextValue[hookConfig](ctx)
+	if !ok || cfg.Name != "from-yaml" {
+		t.Fatalf("unexpected cfg: %+v, ok=%v", cfg, ok)
+	}
+
+	var jsonOnly cmdconfig.FilesFlag
+	if err := jsonOnly.Set("b.json"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, _, _, err = cmdconfig.ConfigHook[hookConfig]{
+		Files:      &jsonOnly,
+		Spec:       cmdconfig.Spec{Path: cmdconfig.SearchPath("hookjson")},
+		Required:   true,
+		ParseOrder: "json",
+	}.Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, ok = cmdutil.ContextValue[hookConfig](ctx)
+	if !ok || cfg.Name != "from-json" {
+		t.Fatalf("unexpected json-only cfg: %+v, ok=%v", cfg, ok)
+	}
+}

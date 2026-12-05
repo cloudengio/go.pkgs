@@ -18,6 +18,17 @@ ConfigExtension, for use in the YAML template of a command tree:
 
 
 
+## Variables
+### ErrInvalidParseOrder
+```go
+ErrInvalidParseOrder = errors.New("unsupported parse order")
+
+```
+ErrInvalidParseOrder is returned, wrapped, for an unsupported
+LoadOptions.Order.
+
+
+
 ## Functions
 ### Func ConfigExtension
 ```go
@@ -35,6 +46,14 @@ func LoadFiles(ctx context.Context, cfg any, loc *Located, opts ...cmdyaml.Optio
 LoadFiles is like Load for files that have already been located. Callers can
 add to or edit the files in loc first, for example to add a YAML file that
 is not named by a FilesFlag.
+
+### Func LoadFilesWithOptions
+```go
+func LoadFilesWithOptions(ctx context.Context, cfg any, loc *Located, opts LoadOptions) error
+```
+LoadFilesWithOptions is like LoadFiles but accepts LoadOptions to configure
+both YAML and JSON parsing and the order in which they are applied.
+It records opts.Order in loc.ParseOrder.
 
 ### Func LocateFile
 ```go
@@ -58,7 +77,9 @@ filename suffixes to try, in order of preference, and include any leading
     other than "file not found" occurs, the filename is returned so that the
     caller can attempt to open it and handle the error.
  2. For each directory in path, the following are checked in order: a.
-    dir/name<suffix> for each suffix b. dir/.name<suffix> for each suffix
+    dir/name<suffix> for each suffix b. dir/.name<suffix> for each suffix,
+    where any directory part of name precedes the '.', ie. dir/sub/.name for
+    sub/name
 
 3. If no matching file is found, an empty string is returned.
 
@@ -186,8 +207,9 @@ Editor is nil.
 func (c ConfigCommands[T]) Show(ctx context.Context, _ any, _ []string) error
 ```
 Show writes the configuration of type T carried by ctx, using
-cmdutil.ContextWithValue, as YAML preceded by comments naming the files that
-it was read from if the context carries the *Located for them.
+cmdutil.ContextWithValue, as YAML preceded by comments naming the files
+that it was read from if the context carries the *Located for them,
+see Located.ConfigFiles.
 
 
 
@@ -203,12 +225,17 @@ type ConfigHook[T any] struct {
 	// Spec determines how the files are located.
 	Spec Spec
 	// Initial is the value of the configuration before the files are parsed
-	// into it, and the value that is used if there are none.
+	// into it, and the value that is used if there are none. It is copied
+	// shallowly, so any maps or slices that it holds are modified by parsing.
 	Initial T
-	// Required causes it to be an error for there to be no YAML file.
+	// Required causes it to be an error for there to be no configuration file.
 	Required bool
-	// ParseOptions are passed to Load.
-	ParseOptions []cmdyaml.Option
+	// YAMLParseOptions are passed to LoadWithOptions for YAML files.
+	YAMLParseOptions []cmdyaml.Option
+	// JSONParseOptions are passed to LoadWithOptions for JSON files.
+	JSONParseOptions []cmdjson.Option
+	// ParseOrder is LoadOptions.Order.
+	ParseOrder string
 	// ValidateFields causes cmdyaml.ValidateFields to be called, before the
 	// Validate method of the configuration, if it has one.
 	ValidateFields bool
@@ -284,7 +311,8 @@ using Locate.
 func (f *FilesFlag) DefaultValues() string
 ```
 DefaultValues returns a comma-separated string of all default file paths for
-YAML, .env, and JSON files.
+YAML, JSON, and .env files, with the YAML and JSON files in the order they
+were added.
 
 
 ```go
@@ -350,17 +378,47 @@ does, to the default files. Files with an unsupported suffix are ignored.
 ```go
 func (f *FilesFlag) String() string
 ```
-String implements flag.Value, and returns the files that were set.
+String implements flag.Value, and returns the files that were set, with the
+YAML and JSON files in the order they were set.
 
 
+
+
+### Type LoadOptions
+```go
+type LoadOptions struct {
+	YAML []cmdyaml.Option
+	JSON []cmdjson.Option
+	// Order controls which configuration file types are parsed and in what
+	// order: "yaml,json" (default when empty), "json,yaml", "yaml", "json",
+	// or "-" (the order in which files appeared in FilesFlag, followed by any
+	// that did not, such as those named by Spec.EnvVars or defaults of a type
+	// that the flag also has values for, YAML before JSON). Where several
+	// files set a value the last one parsed takes precedence. Files of a type
+	// that is not named are not parsed. Any other value is an
+	// ErrInvalidParseOrder.
+	Order string
+}
+```
+LoadOptions configures how LoadWithOptions and LoadFilesWithOptions parse
+YAML and JSON configuration files.
 
 
 ### Type Located
 ```go
 type Located struct {
 	YAML, Env, JSON []string
+	// Ordered holds the located YAML and JSON files in the order they appeared
+	// in the FilesFlag. It is used only for the "-" parse order, in which any
+	// file in YAML or JSON that is missing from it, such as one added by the
+	// caller, is parsed after those that are present, YAML first, and any file
+	// that is no longer in YAML or JSON is skipped.
+	Ordered []string
 	// SearchPath is the path that the files were searched for in.
 	SearchPath string
+	// ParseOrder is the order, see LoadOptions.Order, that the files were most
+	// recently loaded with.
+	ParseOrder string
 }
 ```
 Located is the result of locating the files of a FilesFlag.
@@ -370,36 +428,51 @@ Located is the result of locating the files of a FilesFlag.
 ```go
 func Load(ctx context.Context, cfg any, ff *FilesFlag, spec Spec, opts ...cmdyaml.Option) (*Located, error)
 ```
-Load locates the files held by ff, as per spec, and parses the YAML files
-among them into cfg. Parsing is strict, see WithStrictFields, and $VAR and
-${VAR} references in the YAML are expanded from the process environment and,
-for any variable that it does not define, from the environment variables
-files, see envfile.ExpandingMapping; where several define a variable the
-later file takes precedence. opts are applied after, and so can override,
-those. The files that were located are returned, even if there was an error
-parsing them, so that they can be reported, but not if there was an error
-locating them.
+Load locates the files held by ff, as per spec, and parses the YAML and JSON
+files among them into cfg. Parsing is strict, see WithStrictFields, and $VAR
+and ${VAR} references are expanded from the process environment and, for
+any variable that it does not define, from the environment variables files,
+see envfile.ExpandingMapping; where several define a variable the later
+file takes precedence. opts are applied after, and so can override, those.
+The files that were located are returned, even if there was an error parsing
+them, so that they can be reported, but not if there was an error locating
+them.
 
 Once any files have been parsed, or if there are none, the SetDefaults
 method of cfg, if it has one, is called, so that it can fill in whatever
 the files did not set, whether or not there were any. It is not an error for
-there to be no YAML file: a caller for which one is required should check
+there to be no config file: a caller for which one is required should check
 the result.
+
+
+```go
+func LoadWithOptions(ctx context.Context, cfg any, ff *FilesFlag, spec Spec, opts LoadOptions) (*Located, error)
+```
+LoadWithOptions is like Load but accepts LoadOptions to configure both YAML
+and JSON parsing and the order in which they are applied.
 
 
 
 ### Methods
 
 ```go
+func (l *Located) ConfigFiles(order string) ([]string, error)
+```
+ConfigFiles returns the YAML and JSON files that are parsed for order,
+see LoadOptions.Order, in the order that they are parsed.
+
+
+```go
 func (l *Located) ExpandMapping(then ...func(string) string) (func(string) string, error)
 ```
 ExpandMapping returns the mapping, with the signature expected by os.Expand,
-that Load and LoadFiles expand references in the YAML files with: from the
-process environment and then from the environment variables files in l, see
-envfile.ExpandingMapping, followed by then, see envfile.ChainMapping. It is
-for a caller that needs to extend that mapping, for example with defaults,
-or to record the variables that are not defined, and passes the result to
-them via cmdyaml.WithExpandMapping:
+that Load and LoadFiles expand references in the YAML and JSON files with:
+from the process environment and then from the environment variables
+files in l, see envfile.ExpandingMapping, followed by then, see
+envfile.ChainMapping. It is for a caller that needs to extend that mapping,
+for example with defaults, or to record the variables that are not
+defined, and passes the result to them via cmdyaml.WithExpandMapping /
+cmdjson.WithExpandMapping:
 
     var unresolved envfile.Unresolved
     mapping, err := loc.ExpandMapping(envfile.DefaultsMapping(defaults), unresolved.Mapping)

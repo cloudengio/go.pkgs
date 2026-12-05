@@ -47,7 +47,7 @@ func TestFilesFlagSet(t *testing.T) {
 func TestFilesFlagDefaults(t *testing.T) {
 	var f cmdconfig.FilesFlag
 	f.SetDefaults("a.yaml,b.env", "c.json", "ignored.txt")
-	if got, want := f.DefaultValues(), "a.yaml,b.env,c.json"; got != want {
+	if got, want := f.DefaultValues(), "a.yaml,c.json,b.env"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 	// DefaultValues does not alias the defaults.
@@ -78,7 +78,7 @@ func TestFilesFlagDefaults(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got, want := f.DefaultValues(), "a.yaml,d.yaml,b.env,c.json"; got != want {
+	if got, want := f.DefaultValues(), "a.yaml,c.json,d.yaml,b.env"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 	if err := f.SetDefault("z.txt"); err == nil {
