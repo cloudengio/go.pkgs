@@ -82,13 +82,74 @@ func ParseAddrDefaultPort(addr, defaultPort string) (netip.AddrPort, error) {
 	if len(addr) == 0 {
 		addr = "::"
 	}
-	switch defaultPort {
-	case "http":
-		defaultPort = "80"
-	case "https":
-		defaultPort = "443"
-	}
+	defaultPort = normalizeDefaultPort(defaultPort)
 	return netip.ParseAddrPort(net.JoinHostPort(addr, defaultPort))
+}
+
+func normalizeDefaultPort(port string) string {
+	switch port {
+	case "http":
+		return "80"
+	case "https":
+		return "443"
+	default:
+		return port
+	}
+}
+
+func parsePort(portStr string) (int, error) {
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port <= 0 || port > 65535 || strconv.Itoa(port) != portStr {
+		return 0, fmt.Errorf("invalid port %q", portStr)
+	}
+	return port, nil
+}
+
+// SplitHostPort splits address of the form "host:port" using net.SplitHostPort
+// and validates that port is in the range 1..65535, returning host without
+// resolving DNS names.
+func SplitHostPort(address string) (host string, port int, err error) {
+	host, portStr, err := net.SplitHostPort(address)
+	if err != nil {
+		return "", 0, fmt.Errorf("invalid address %q: %w", address, err)
+	}
+	port, err = parsePort(portStr)
+	if err != nil {
+		return "", 0, fmt.Errorf("invalid address %q: %w", address, err)
+	}
+	return host, port, nil
+}
+
+// SplitHostPortDefault splits hostport using net.SplitHostPort when an explicit
+// port is present, or uses defaultPort (supporting "http" and "https" as well as
+// numeric ports) when no port is given. Bracketed and bare IPv6 addresses
+// without a port have brackets stripped via TrimIPv6; hostnames are not
+// resolved. An explicit but invalid port returns an error rather than falling
+// back to defaultPort.
+func SplitHostPortDefault(hostport, defaultPort string) (host string, port int, err error) {
+	trimmed := strings.TrimSpace(hostport)
+	host, portStr, splitErr := net.SplitHostPort(trimmed)
+	if splitErr == nil {
+		port, err = parsePort(portStr)
+		if err != nil {
+			return "", 0, fmt.Errorf("invalid address %q: %w", hostport, err)
+		}
+		return host, port, nil
+	}
+	unbracketed := TrimIPv6(trimmed)
+	if unbracketed != "" {
+		if _, addrErr := netip.ParseAddr(unbracketed); addrErr != nil {
+			// Reject malformed bracketed literals or multi-colon non-IPv6 inputs.
+			if strings.ContainsAny(trimmed, "[]") || strings.Contains(trimmed, ":") {
+				return "", 0, fmt.Errorf("invalid address %q: %w", hostport, splitErr)
+			}
+		}
+	}
+	port, err = parsePort(normalizeDefaultPort(defaultPort))
+	if err != nil {
+		return "", 0, fmt.Errorf("invalid default port %q: %w", defaultPort, err)
+	}
+	return unbracketed, port, nil
 }
 
 // HTTPServerAddr returns the address of an HTTP server based on the
@@ -181,10 +242,6 @@ func ResolveFirst(addr string) (string, error) {
 func EnsureHostPort(addr, port string) string {
 	if _, _, err := net.SplitHostPort(addr); err == nil {
 		return addr
-	}
-	// Avoid double brackets for IPv6 addresses.
-	if len(addr) > 0 && addr[0] == '[' && addr[len(addr)-1] == ']' {
-		addr = addr[1 : len(addr)-1]
 	}
 	return net.JoinHostPort(TrimIPv6(addr), port)
 }

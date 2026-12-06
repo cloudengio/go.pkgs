@@ -196,3 +196,79 @@ func TestResolve(t *testing.T) {
 		}
 	}
 }
+
+func TestSplitHostPort(t *testing.T) {
+	for _, tc := range []struct {
+		input    string
+		wantHost string
+		wantPort int
+		wantErr  bool
+	}{
+		{"example.com:80", "example.com", 80, false},
+		{"127.0.0.1:443", "127.0.0.1", 443, false},
+		{"[::1]:8080", "::1", 8080, false},
+		{":1", "", 1, false},
+		{"example.com:65535", "example.com", 65535, false},
+		{"example.com", "", 0, true},
+		{"example.com:0", "", 0, true},
+		{"example.com:65536", "", 0, true},
+		{"example.com:http", "", 0, true},
+		{"example.com:+80", "", 0, true},
+		{"example.com:080", "", 0, true},
+		{"example.com:", "", 0, true},
+		{"::1", "", 0, true},
+		{"", "", 0, true},
+	} {
+		host, port, err := netutil.SplitHostPort(tc.input)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("SplitHostPort(%q) err=%v, wantErr=%v", tc.input, err, tc.wantErr)
+			continue
+		}
+		if err == nil && (host != tc.wantHost || port != tc.wantPort) {
+			t.Errorf("SplitHostPort(%q) = (%q, %d), want (%q, %d)",
+				tc.input, host, port, tc.wantHost, tc.wantPort)
+		}
+	}
+}
+
+func TestSplitHostPortDefault(t *testing.T) {
+	for _, tc := range []struct {
+		hostport    string
+		defaultPort string
+		wantHost    string
+		wantPort    int
+		wantErr     bool
+	}{
+		{"example.com:8443", "443", "example.com", 8443, false},
+		{"example.com", "443", "example.com", 443, false},
+		{"example.com", "http", "example.com", 80, false},
+		{"example.com", "https", "example.com", 443, false},
+		{"127.0.0.1", "80", "127.0.0.1", 80, false},
+		{"[::1]:8080", "443", "::1", 8080, false},
+		{"[::1]", "443", "::1", 443, false},
+		{" [2001:db8::1] ", "443", "2001:db8::1", 443, false},
+		{"2001:db8::1", "443", "2001:db8::1", 443, false},
+		{"", "443", "", 443, false},
+		{"example.com:0", "443", "", 0, true},
+		{"example.com:70000", "443", "", 0, true},
+		{"example.com:bad", "443", "", 0, true},
+		{"example.com", "0", "", 0, true},
+		{"example.com", "notaport", "", 0, true},
+		{"[::1", "443", "", 0, true},
+		{"example.com:", "443", "", 0, true},
+		{"[::1]:", "443", "", 0, true},
+		{"fe80::1%eth0", "443", "fe80::1%eth0", 443, false},
+		{"a:b:c", "443", "", 0, true},
+	} {
+		host, port, err := netutil.SplitHostPortDefault(tc.hostport, tc.defaultPort)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("SplitHostPortDefault(%q, %q) err=%v, wantErr=%v",
+				tc.hostport, tc.defaultPort, err, tc.wantErr)
+			continue
+		}
+		if err == nil && (host != tc.wantHost || port != tc.wantPort) {
+			t.Errorf("SplitHostPortDefault(%q, %q) = (%q, %d), want (%q, %d)",
+				tc.hostport, tc.defaultPort, host, port, tc.wantHost, tc.wantPort)
+		}
+	}
+}
