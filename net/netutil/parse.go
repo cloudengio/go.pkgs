@@ -99,7 +99,7 @@ func normalizeDefaultPort(port string) string {
 
 func parsePort(portStr string) (int, error) {
 	port, err := strconv.Atoi(portStr)
-	if err != nil || port <= 0 || port > 65535 {
+	if err != nil || port <= 0 || port > 65535 || strconv.Itoa(port) != portStr {
 		return 0, fmt.Errorf("invalid port %q", portStr)
 	}
 	return port, nil

@@ -44,9 +44,12 @@ port will be used.
 func IsPublicIP(addr netip.Addr) bool
 ```
 IsPublicIP reports whether addr is a globally routable public IP address.
-It returns false for invalid, unspecified, loopback, RFC 1918 / RFC
-4193 private, link-local unicast/multicast, multicast, carrier-grade NAT
-(100.64.0.0/10), and non-global-unicast addresses.
+It returns false for invalid, unspecified, loopback, private (RFC 1918 and
+RFC 4193), link-local, multicast and non-global-unicast addresses, and for
+the special-purpose ranges in nonPublicPrefixes such as carrier-grade NAT
+(100.64.0.0/10), documentation and reserved ranges. IPv4-mapped addresses,
+and IPv6 addresses that embed an IPv4 address (NAT64 64:ff9b::/96 and 6to4
+2002::/16), are public only if the embedded IPv4 address is.
 
 ### Func ParseAddrDefaultPort
 ```go
@@ -270,7 +273,7 @@ func NewSSRFDialer(opts ...PolicyDialerOption) *PolicyDialer
 ```
 NewSSRFDialer returns a PolicyDialer using SSRFPolicy by default along
 with any additional PolicyDialerOptions (such as WithPolicyDialer or
-WithDialTimeout).
+WithDialTimeout). A policy option in opts replaces the default.
 
 
 
@@ -295,7 +298,7 @@ func (d *PolicyDialer) DialValidatedAddrs(ctx context.Context, network string, a
 ```
 DialValidatedAddrs attempts to dial each previously validated address with
 port on network using the dialer's DialFunc and returns the first successful
-connection.
+connection. The dial timeout bounds the whole sequence of attempts.
 
 
 ```go
@@ -335,35 +338,41 @@ WithAllowedNetworks restricts which network names DialContext accepts
 func WithCanonicalizeHost(fn func(string) (string, error)) PolicyDialerOption
 ```
 WithCanonicalizeHost overrides host normalization prior to DNS lookup.
-By default hosts have brackets trimmed, are lowercased, and any trailing dot
-is removed.
+By default hosts have brackets trimmed, are lowercased, and any trailing
+dot is removed; no IDNA conversion is performed. The result is passed to
+the DialPolicy and the resolver, and fn may be called more than once for the
+same host so should be idempotent.
 
 
 ```go
 func WithDialFunc(fn DialFunc) PolicyDialerOption
 ```
 WithDialFunc overrides the concrete dial function invoked on validated IP
-addresses.
+addresses. The last of WithDialFunc and WithPolicyDialer wins.
 
 
 ```go
 func WithDialPolicy(p DialPolicy) PolicyDialerOption
 ```
-WithDialPolicy sets a static DialPolicy on PolicyDialer.
+WithDialPolicy sets a static DialPolicy on PolicyDialer, replacing any
+earlier WithDialPolicy or WithDialPolicyFunc.
 
 
 ```go
 func WithDialPolicyFunc(fn func() DialPolicy) PolicyDialerOption
 ```
 WithDialPolicyFunc supplies a function invoked on each DialContext call to
-fetch the active DialPolicy snapshot (e.g. an atomic.Pointer-backed store).
+fetch the active DialPolicy snapshot (e.g. an atomic.Pointer-backed store),
+replacing any earlier WithDialPolicy or WithDialPolicyFunc. A nil result,
+or a nil *SSRFPolicy, denies the dial.
 
 
 ```go
 func WithDialTimeout(d time.Duration) PolicyDialerOption
 ```
-WithDialTimeout sets the timeout applied to DNS lookups and each individual
-IP dial attempt. Defaults to 10s when <= 0.
+WithDialTimeout sets the timeout applied to the DNS lookup, and separately
+to the whole sequence of connection attempts to the resolved addresses.
+Defaults to 10s when <= 0.
 
 
 ```go
@@ -399,8 +408,10 @@ type SSRFPolicy struct {
 	DenyPorts []int
 	// CheckHost, if set, is invoked for target validation before DNS lookup.
 	CheckHost func(network, host string, port int) error
-	// ErrDenied, if non-nil, is wrapped when returning policy denial errors
-	// instead of ErrPolicyDenied.
+	// ErrDenied, if non-nil, is wrapped when returning this policy's denial
+	// errors instead of ErrPolicyDenied. Denials made by PolicyDialer itself
+	// (unsupported network, malformed address, invalid host, nil policy) always
+	// wrap ErrPolicyDenied.
 	ErrDenied error
 }
 ```
@@ -412,14 +423,15 @@ addresses and optionally restricts destination ports and hostnames.
 ```go
 func (p *SSRFPolicy) CheckIP(ip netip.Addr) error
 ```
-CheckIP verifies that ip is public unless AllowPrivateIPs is true.
+CheckIP verifies that ip is public unless AllowPrivateIPs is true. A nil
+policy denies everything.
 
 
 ```go
 func (p *SSRFPolicy) CheckTarget(network, host string, port int) error
 ```
 CheckTarget verifies port bounds, port allow/deny lists, and any CheckHost
-hook before DNS resolution occurs.
+hook before DNS resolution occurs. A nil policy denies everything.
 
 
 

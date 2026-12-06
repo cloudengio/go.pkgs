@@ -213,6 +213,9 @@ func TestSplitHostPort(t *testing.T) {
 		{"example.com:0", "", 0, true},
 		{"example.com:65536", "", 0, true},
 		{"example.com:http", "", 0, true},
+		{"example.com:+80", "", 0, true},
+		{"example.com:080", "", 0, true},
+		{"example.com:", "", 0, true},
 		{"::1", "", 0, true},
 		{"", "", 0, true},
 	} {
@@ -252,6 +255,9 @@ func TestSplitHostPortDefault(t *testing.T) {
 		{"example.com", "0", "", 0, true},
 		{"example.com", "notaport", "", 0, true},
 		{"[::1", "443", "", 0, true},
+		{"example.com:", "443", "", 0, true},
+		{"[::1]:", "443", "", 0, true},
+		{"fe80::1%eth0", "443", "fe80::1%eth0", 443, false},
 		{"a:b:c", "443", "", 0, true},
 	} {
 		host, port, err := netutil.SplitHostPortDefault(tc.hostport, tc.defaultPort)

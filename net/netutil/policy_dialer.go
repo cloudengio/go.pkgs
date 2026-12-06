@@ -20,7 +20,28 @@ import (
 // network, address, or resolved IP address is denied by policy.
 var ErrPolicyDenied = errors.New("netutil: target denied by policy")
 
-var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
+// nonPublicPrefixes are special-purpose ranges that are not globally routable
+// and are not already rejected by the netip.Addr predicates used by IsPublicIP.
+var nonPublicPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),       // "this network"
+	netip.MustParsePrefix("100.64.0.0/10"),   // carrier-grade NAT
+	netip.MustParsePrefix("192.0.0.0/24"),    // IETF protocol assignments
+	netip.MustParsePrefix("192.0.2.0/24"),    // documentation
+	netip.MustParsePrefix("192.88.99.0/24"),  // deprecated 6to4 relay anycast
+	netip.MustParsePrefix("198.18.0.0/15"),   // benchmarking
+	netip.MustParsePrefix("198.51.100.0/24"), // documentation
+	netip.MustParsePrefix("203.0.113.0/24"),  // documentation
+	netip.MustParsePrefix("240.0.0.0/4"),     // reserved
+	netip.MustParsePrefix("100::/64"),        // discard-only
+	netip.MustParsePrefix("2001::/32"),       // Teredo
+	netip.MustParsePrefix("2001:db8::/32"),   // documentation
+	netip.MustParsePrefix("64:ff9b:1::/48"),  // local-use NAT64
+}
+
+var (
+	nat64Prefix = netip.MustParsePrefix("64:ff9b::/96")
+	sixToFour   = netip.MustParsePrefix("2002::/16")
+)
 
 // DialFunc dials a concrete network address (already validated by PolicyDialer).
 type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -43,14 +64,17 @@ type DomainPolicy interface {
 }
 
 // IsPublicIP reports whether addr is a globally routable public IP address.
-// It returns false for invalid, unspecified, loopback, RFC 1918 / RFC 4193
-// private, link-local unicast/multicast, multicast, carrier-grade NAT
-// (100.64.0.0/10), and non-global-unicast addresses.
+// It returns false for invalid, unspecified, loopback, private (RFC 1918 and
+// RFC 4193), link-local, multicast and non-global-unicast addresses, and for
+// the special-purpose ranges in nonPublicPrefixes such as carrier-grade NAT
+// (100.64.0.0/10), documentation and reserved ranges. IPv4-mapped addresses,
+// and IPv6 addresses that embed an IPv4 address (NAT64 64:ff9b::/96 and 6to4
+// 2002::/16), are public only if the embedded IPv4 address is.
 func IsPublicIP(addr netip.Addr) bool {
 	if !addr.IsValid() {
 		return false
 	}
-	addr = addr.Unmap()
+	addr = addr.WithZone("").Unmap()
 	if addr.IsPrivate() ||
 		addr.IsLoopback() ||
 		addr.IsLinkLocalUnicast() ||
@@ -60,7 +84,27 @@ func IsPublicIP(addr netip.Addr) bool {
 		!addr.IsGlobalUnicast() {
 		return false
 	}
-	return !cgnatPrefix.Contains(addr)
+	for _, p := range nonPublicPrefixes {
+		if p.Contains(addr) {
+			return false
+		}
+	}
+	if v4, ok := embeddedIPv4(addr); ok {
+		return IsPublicIP(v4)
+	}
+	return true
+}
+
+// embeddedIPv4 returns the IPv4 address carried by a NAT64 or 6to4 address.
+func embeddedIPv4(addr netip.Addr) (netip.Addr, bool) {
+	b := addr.As16()
+	switch {
+	case nat64Prefix.Contains(addr):
+		return netip.AddrFrom4([4]byte(b[12:16])), true
+	case sixToFour.Contains(addr):
+		return netip.AddrFrom4([4]byte(b[2:6])), true
+	}
+	return netip.Addr{}, false
 }
 
 // SSRFPolicy is a zero-dependency DialPolicy that blocks non-public IP
@@ -74,21 +118,26 @@ type SSRFPolicy struct {
 	DenyPorts []int
 	// CheckHost, if set, is invoked for target validation before DNS lookup.
 	CheckHost func(network, host string, port int) error
-	// ErrDenied, if non-nil, is wrapped when returning policy denial errors
-	// instead of ErrPolicyDenied.
+	// ErrDenied, if non-nil, is wrapped when returning this policy's denial
+	// errors instead of ErrPolicyDenied. Denials made by PolicyDialer itself
+	// (unsupported network, malformed address, invalid host, nil policy) always
+	// wrap ErrPolicyDenied.
 	ErrDenied error
 }
 
 func (p *SSRFPolicy) deniedSentinel() error {
-	if p.ErrDenied != nil {
+	if p != nil && p.ErrDenied != nil {
 		return p.ErrDenied
 	}
 	return ErrPolicyDenied
 }
 
 // CheckTarget verifies port bounds, port allow/deny lists, and any CheckHost
-// hook before DNS resolution occurs.
+// hook before DNS resolution occurs. A nil policy denies everything.
 func (p *SSRFPolicy) CheckTarget(network, host string, port int) error {
+	if p == nil {
+		return fmt.Errorf("%w: nil policy", ErrPolicyDenied)
+	}
 	if port <= 0 || port > 65535 {
 		return fmt.Errorf("%w: invalid port %d", p.deniedSentinel(), port)
 	}
@@ -111,8 +160,12 @@ func (p *SSRFPolicy) CheckTarget(network, host string, port int) error {
 	return nil
 }
 
-// CheckIP verifies that ip is public unless AllowPrivateIPs is true.
+// CheckIP verifies that ip is public unless AllowPrivateIPs is true. A nil
+// policy denies everything.
 func (p *SSRFPolicy) CheckIP(ip netip.Addr) error {
+	if p == nil {
+		return fmt.Errorf("%w: nil policy", ErrPolicyDenied)
+	}
 	if !ip.IsValid() {
 		return fmt.Errorf("%w: invalid IP address", p.deniedSentinel())
 	}
@@ -136,18 +189,23 @@ type policyDialerOptions struct {
 	allowedNetworks  []string
 }
 
-// WithDialPolicy sets a static DialPolicy on PolicyDialer.
+// WithDialPolicy sets a static DialPolicy on PolicyDialer, replacing any
+// earlier WithDialPolicy or WithDialPolicyFunc.
 func WithDialPolicy(p DialPolicy) PolicyDialerOption {
 	return func(o *policyDialerOptions) {
 		o.policy = p
+		o.policyFunc = nil
 	}
 }
 
 // WithDialPolicyFunc supplies a function invoked on each DialContext call to
-// fetch the active DialPolicy snapshot (e.g. an atomic.Pointer-backed store).
+// fetch the active DialPolicy snapshot (e.g. an atomic.Pointer-backed store),
+// replacing any earlier WithDialPolicy or WithDialPolicyFunc. A nil result, or
+// a nil *SSRFPolicy, denies the dial.
 func WithDialPolicyFunc(fn func() DialPolicy) PolicyDialerOption {
 	return func(o *policyDialerOptions) {
 		o.policyFunc = fn
+		o.policy = nil
 	}
 }
 
@@ -168,7 +226,7 @@ func WithLookupFunc(fn LookupFunc) PolicyDialerOption {
 }
 
 // WithDialFunc overrides the concrete dial function invoked on validated IP
-// addresses.
+// addresses. The last of WithDialFunc and WithPolicyDialer wins.
 func WithDialFunc(fn DialFunc) PolicyDialerOption {
 	return func(o *policyDialerOptions) {
 		o.dial = fn
@@ -186,8 +244,9 @@ func WithPolicyDialer(d *Dialer) PolicyDialerOption {
 	}
 }
 
-// WithDialTimeout sets the timeout applied to DNS lookups and each individual IP
-// dial attempt. Defaults to 10s when <= 0.
+// WithDialTimeout sets the timeout applied to the DNS lookup, and separately to
+// the whole sequence of connection attempts to the resolved addresses.
+// Defaults to 10s when <= 0.
 func WithDialTimeout(d time.Duration) PolicyDialerOption {
 	return func(o *policyDialerOptions) {
 		o.timeout = d
@@ -196,7 +255,9 @@ func WithDialTimeout(d time.Duration) PolicyDialerOption {
 
 // WithCanonicalizeHost overrides host normalization prior to DNS lookup. By
 // default hosts have brackets trimmed, are lowercased, and any trailing dot is
-// removed.
+// removed; no IDNA conversion is performed. The result is passed to the
+// DialPolicy and the resolver, and fn may be called more than once for the same
+// host so should be idempotent.
 func WithCanonicalizeHost(fn func(string) (string, error)) PolicyDialerOption {
 	return func(o *policyDialerOptions) {
 		o.canonicalizeHost = fn
@@ -279,7 +340,8 @@ func NewPolicyDialer(opts ...PolicyDialerOption) *PolicyDialer {
 }
 
 // NewSSRFDialer returns a PolicyDialer using SSRFPolicy by default along with
-// any additional PolicyDialerOptions (such as WithPolicyDialer or WithDialTimeout).
+// any additional PolicyDialerOptions (such as WithPolicyDialer or
+// WithDialTimeout). A policy option in opts replaces the default.
 func NewSSRFDialer(opts ...PolicyDialerOption) *PolicyDialer {
 	all := make([]PolicyDialerOption, 0, len(opts)+1)
 	all = append(all, WithDialPolicy(&SSRFPolicy{}))
@@ -314,6 +376,9 @@ func (d *PolicyDialer) DialContextWithPolicy(ctx context.Context, p DialPolicy, 
 	if p == nil {
 		return nil, fmt.Errorf("%w: nil policy", ErrPolicyDenied)
 	}
+	if host, err = d.normalizeHost(host); err != nil {
+		return nil, err
+	}
 	if err := p.CheckTarget(network, host, port); err != nil {
 		return nil, err
 	}
@@ -331,15 +396,30 @@ func (d *PolicyDialer) ResolveAndCheck(ctx context.Context, p DialPolicy, networ
 	if p == nil {
 		return nil, fmt.Errorf("%w: nil policy", ErrPolicyDenied)
 	}
+	host, err := d.normalizeHost(host)
+	if err != nil {
+		return nil, err
+	}
 	if dp, ok := p.(DomainPolicy); ok {
-		clean := TrimIPv6(strings.TrimSpace(host))
-		if _, err := netip.ParseAddr(clean); err != nil {
+		if _, err := netip.ParseAddr(host); err != nil {
 			if err := dp.CheckDomain(host); err != nil {
 				return nil, err
 			}
 		}
 	}
 	return d.ResolveCheckedIPs(ctx, p, network, host)
+}
+
+// normalizeHost returns host in the form seen by policies and the resolver:
+// an IP literal with brackets removed, or a canonicalized host name. Policies
+// must see the same spelling that is resolved, or a rule on one spelling of a
+// name could be bypassed with another.
+func (d *PolicyDialer) normalizeHost(host string) (string, error) {
+	clean := TrimIPv6(strings.TrimSpace(host))
+	if _, err := netip.ParseAddr(clean); err == nil {
+		return clean, nil
+	}
+	return d.canonicalizeHost(host)
 }
 
 // ResolveCheckedIPs resolves host (or parses it directly if an IP literal)
@@ -358,7 +438,7 @@ func (d *PolicyDialer) ResolveCheckedIPs(ctx context.Context, p DialPolicy, netw
 		return []netip.Addr{u}, nil
 	}
 
-	ascii, err := d.canonicalizeHost(host)
+	name, err := d.canonicalizeHost(host)
 	if err != nil {
 		return nil, err
 	}
@@ -373,12 +453,12 @@ func (d *PolicyDialer) ResolveCheckedIPs(ctx context.Context, p DialPolicy, netw
 
 	lookupCtx, cancel := context.WithTimeout(ctx, d.timeout)
 	defer cancel()
-	addrs, err := d.lookup(lookupCtx, lookupNet, ascii)
+	addrs, err := d.lookup(lookupCtx, lookupNet, name)
 	if err != nil {
-		return nil, fmt.Errorf("resolve %q: %w", ascii, err)
+		return nil, fmt.Errorf("resolve %q: %w", name, err)
 	}
 	if len(addrs) == 0 {
-		return nil, fmt.Errorf("resolve %q: no addresses returned", ascii)
+		return nil, fmt.Errorf("resolve %q: no addresses returned", name)
 	}
 
 	validated := make([]netip.Addr, 0, len(addrs))
@@ -394,19 +474,22 @@ func (d *PolicyDialer) ResolveCheckedIPs(ctx context.Context, p DialPolicy, netw
 
 // DialValidatedAddrs attempts to dial each previously validated address with
 // port on network using the dialer's DialFunc and returns the first successful
-// connection.
+// connection. The dial timeout bounds the whole sequence of attempts.
 func (d *PolicyDialer) DialValidatedAddrs(ctx context.Context, network string, addrs []netip.Addr, port int) (net.Conn, error) {
 	portStr := strconv.Itoa(port)
+	dialCtx, cancel := context.WithTimeout(ctx, d.timeout)
+	defer cancel()
 	var errs []error
 	for _, addr := range addrs {
 		target := net.JoinHostPort(addr.String(), portStr)
-		dialCtx, cancel := context.WithTimeout(ctx, d.timeout)
 		conn, err := d.dial(dialCtx, network, target)
-		cancel()
 		if err == nil {
 			return conn, nil
 		}
 		errs = append(errs, err)
+		if dialCtx.Err() != nil {
+			break
+		}
 	}
 	return nil, errors.Join(errs...)
 }
