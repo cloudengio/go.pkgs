@@ -605,7 +605,6 @@ func TestCompileRejectsIneffectiveConfig(t *testing.T) {
 	for _, tc := range []struct{ name, spec, msg string }{
 		{"empty regex", "allow:\n  - match: ls\n    permissions: [\"env_allow('')\"]\n", "action[0] (ls): \"env_allow('')\": env_allow: empty regex"},
 		{"negated env_set", "allow:\n  - match: ls\n    permissions: [\"!env_set('A=1')\"]\n", "action[0] (ls): cannot negate"},
-		{"deny permissions", "deny:\n  - match: rm\n    permissions: [\"env_allow('X')\"]\n", "action[0] (rm): deny actions cannot have permissions"},
 	} {
 		cfg, err := permissions.ParseYAML([]byte(tc.spec))
 		if err != nil {
@@ -712,7 +711,7 @@ allow:
 		permissions.Expr(permissions.FuncEnvNew),
 		permissions.Expr(permissions.FuncEnvAllow, "^PATH$"),
 	)
-	cfg.AddDeny(permissions.ActionSpec{
+	cfg.AddDeny(permissions.DenySpec{
 		Name:  "no-rm",
 		Match: permissions.ActionMatch{Command: `^rm\b`},
 	})
@@ -896,14 +895,16 @@ func TestConfigAddDoesNotShareSlices(t *testing.T) {
 		Match:       permissions.ActionMatch{Program: "x", Args: []string{"a"}},
 		Permissions: perms,
 	}
+	deny := permissions.DenySpec{Match: permissions.ActionMatch{Program: "x", Args: []string{"a"}}}
 	var c permissions.Config
 	c.AddAllow(spec)
-	c.AddDeny(spec)
+	c.AddDeny(deny)
 	c.AddAllowPermission("env_allow('^B$')")
 	spec.Permissions[0] = "changed"
 	spec.Match.Args[0] = "changed"
+	deny.Match.Args[0] = "changed"
 	if perms[0] != "changed" || len(c.Allow[0].Permissions) != 2 || c.Allow[0].Permissions[0] != "env_allow('^A$')" ||
-		c.Allow[0].Match.Args[0] != "a" || c.Deny[0].Permissions[0] != "env_allow('^A$')" {
+		c.Allow[0].Match.Args[0] != "a" || c.Deny[0].Match.Args[0] != "a" {
 		t.Errorf("config shares slices with its argument: %+v %+v", c.Allow, c.Deny)
 	}
 }
@@ -1117,5 +1118,174 @@ func TestAliasNeedsArguments(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "requires at least one regex argument") {
 			t.Errorf("%v: got %v", e, err)
 		}
+	}
+}
+
+func TestDenyRejectsPermissions(t *testing.T) {
+	_, err := permissions.ParseYAML([]byte("deny:\n  - match: rm\n    permissions: [\"env_allow('X')\"]\n"))
+	if err == nil {
+		t.Error("deny with permissions must not parse")
+	}
+	if _, err := permissions.ParseJSON([]byte(`{"deny":[{"match":"rm","permissions":["env_allow('X')"]}]}`)); err == nil {
+		t.Error("json deny with permissions must not parse")
+	}
+}
+
+const applySpec = `
+permissions:
+  base:
+    - env_new()
+    - env_allow('^PATH$')
+  docs:
+    - action('^doc$')
+apply_permissions:
+  base: [all]
+  docs: [reader]
+deny:
+  - name: no-rm
+    match: '^rm'
+allow:
+  - name: reader
+    match: '^cat '
+  - name: other
+    match: '^ls$'
+    permissions: [env_set('A=1')]
+  - match: '^true$'
+`
+
+func TestApplyPermissions(t *testing.T) {
+	ctx := t.Context()
+	cfg, err := permissions.ParseYAML([]byte(applySpec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol, err := compile(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := []string{"PATH=/bin", "HOME=/h"}
+	for _, tc := range []struct {
+		argv   []string
+		env    []string
+		allows int
+	}{
+		{[]string{"cat", "x"}, []string{"PATH=/bin"}, 1},
+		{[]string{"ls"}, []string{"A=1", "PATH=/bin"}, 0},
+		{[]string{"true"}, []string{"PATH=/bin"}, 0},
+	} {
+		dec, err := pol.CheckAction(ctx, tc.argv, host)
+		if err != nil || !dec.Allowed() {
+			t.Fatalf("%v: %v, %v", tc.argv, dec, err)
+		}
+		env := dec.Env()
+		slices.Sort(env)
+		if !slices.Equal(env, tc.env) {
+			t.Errorf("%v: env %v, want %v", tc.argv, env, tc.env)
+		}
+		if n := len(dec.Allow()); n != tc.allows {
+			t.Errorf("%v: %v allow permissions, want %v", tc.argv, n, tc.allows)
+		}
+	}
+}
+
+func TestApplyPermissionErrors(t *testing.T) {
+	ctx := t.Context()
+	for _, tc := range []struct{ name, spec, msg string }{
+		{"unknown permission", "apply_permissions:\n  x: [all]\nallow:\n  - match: ls\n", `unknown named permission "x"`},
+		{"unknown action", "permissions:\n  p: [env_new()]\napply_permissions:\n  p: [nope]\nallow:\n  - match: ls\n", `unknown allow action "nope"`},
+		{"deny action", "permissions:\n  p: [env_new()]\napply_permissions:\n  p: [d]\ndeny:\n  - name: d\n    match: rm\n", `"d" is a deny action`},
+		{"duplicate deny", "deny:\n  - name: d\n    match: rm\n  - name: d\n    match: mv\n", `deny[1] (d): duplicate action name "d"`},
+		{"reserved name", "allow:\n  - name: all\n    match: ls\n", `action[0] (all): action name "all" is reserved`},
+		{"reserved deny name", "deny:\n  - name: all\n    match: rm\n", `deny[0] (all): action name "all" is reserved`},
+	} {
+		cfg, err := permissions.ParseYAML([]byte(tc.spec))
+		if err != nil {
+			t.Fatalf("%v: %v", tc.name, err)
+		}
+		if _, err = compile(ctx, cfg); err == nil || !strings.Contains(err.Error(), tc.msg) {
+			t.Errorf("%v: got %v, want error containing %q", tc.name, err, tc.msg)
+		}
+	}
+}
+
+func TestApplyPermissionHelper(t *testing.T) {
+	var c permissions.Config
+	c.AddPermission("p", "env_new()")
+	c.AddAllow(permissions.ActionSpec{Name: "a", Match: permissions.ActionMatch{Command: "^a$"}})
+	c.AddApplyPermission("p", permissions.AllActions)
+	c.AddApplyPermission("p", "a")
+	clone := c.Clone()
+	clone.ApplyPermissions["p"][0] = "changed"
+	if c.ApplyPermissions["p"][0] != permissions.AllActions {
+		t.Error("Clone shares ApplyPermissions")
+	}
+	if _, err := compile(t.Context(), &c); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestApplyPermissionsBlockLists(t *testing.T) {
+	cfg, err := permissions.ParseYAML([]byte(`
+permissions:
+  p:
+    - env_new()
+apply_permissions:
+  p:
+    - a
+    - b
+allow:
+  - name: a
+    match: ^a$
+  - name: b
+    match: ^b$
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.ApplyPermissions["p"]; !slices.Equal(got, []string{"a", "b"}) {
+		t.Errorf("got %v", got)
+	}
+}
+
+func TestActionPermissionHelpers(t *testing.T) {
+	var c permissions.Config
+	c.AddPermission("p", "env_new()")
+	c.AddAllow(permissions.ActionSpec{Name: "a", Match: permissions.ActionMatch{Command: "^a$"}})
+	if err := c.AddActionPermissions("a", "env_allow('^A$')", "env_allow('^B$')"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RemoveActionPermissions("a", "env_allow('^A$')", "absent"); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Allow[0].Permissions; !slices.Equal(got, []string{"env_allow('^B$')"}) {
+		t.Errorf("got %v", got)
+	}
+	for _, name := range []string{"nope", ""} {
+		if c.AddActionPermissions(name, "x") == nil || c.RemoveActionPermissions(name, "x") == nil {
+			t.Errorf("%q: expected an error", name)
+		}
+	}
+	c.AddApplyPermission("p", "a", "b")
+	c.RemoveApplyPermission("p", "a")
+	if got := c.ApplyPermissions["p"]; !slices.Equal(got, []string{"b"}) {
+		t.Errorf("got %v", got)
+	}
+	c.RemoveApplyPermission("p", "b")
+	if _, ok := c.ApplyPermissions["p"]; ok {
+		t.Error("empty entry should be removed")
+	}
+	c.AddApplyPermission("p")
+	c.RemoveApplyPermission("p")
+	if len(c.ApplyPermissions) != 0 {
+		t.Errorf("empty action lists must do nothing: %v", c.ApplyPermissions)
+	}
+	c.AddApplyPermission("p", permissions.AllActions)
+	c.RemoveApplyPermission("p")
+	if len(c.ApplyPermissions["p"]) != 1 {
+		t.Error("an empty list must not remove anything")
+	}
+	c.RemoveApplyPermission("p", permissions.AllActions)
+	if len(c.ApplyPermissions) != 0 {
+		t.Error("expected all removed")
 	}
 }

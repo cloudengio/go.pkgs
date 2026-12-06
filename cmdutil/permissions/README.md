@@ -118,6 +118,13 @@ as they are reported in a SignalRequest. Unlike the targets of a permission
 they are mutually exclusive, so that every process is described by exactly
 one of them.
 
+### AllActions
+```go
+const AllActions = "all"
+```
+AllActions is the name that, in Config.ApplyPermissions, refers to every
+allow action. It cannot be used as an action name.
+
 ### FuncNetConnect
 ```go
 const FuncNetConnect = "net_connect"
@@ -403,9 +410,9 @@ type ActionSpec struct {
 	Permissions []string    `yaml:"permissions,omitempty" json:"permissions,omitempty"`
 }
 ```
-ActionSpec defines a single action matcher and its associated permissions.
-Name is optional and only required when another action references this
-action by name or for diagnostics.
+ActionSpec defines a single allowed action matcher and its associated
+permissions. Name is optional and only required when ApplyPermissions or
+another action references this action by name, or for diagnostics.
 
 ### Methods
 
@@ -421,12 +428,17 @@ anonymous actions.
 ### Type Config
 ```go
 type Config struct {
-	Permissions map[string][]string `yaml:"permissions,omitempty" json:"permissions,omitempty"`
-	Deny        []ActionSpec        `yaml:"deny,omitempty" json:"deny,omitempty"`
-	Allow       []ActionSpec        `yaml:"allow,omitempty" json:"allow,omitempty"`
+	Permissions      map[string][]string `yaml:"permissions,omitempty" json:"permissions,omitempty"`
+	ApplyPermissions map[string][]string `yaml:"apply_permissions,omitempty" json:"apply_permissions,omitempty"`
+	Deny             []DenySpec          `yaml:"deny,omitempty" json:"deny,omitempty"`
+	Allow            []ActionSpec        `yaml:"allow,omitempty" json:"allow,omitempty"`
 }
 ```
 Config defines named permission sets and allow/deny action rules.
+ApplyPermissions maps the name of a permission set in Permissions to the
+names of the allow actions, or AllActions, that gain use(name) before
+their own Permissions, so that an action can refine a shared base such as
+env_new(). Sets are applied in sorted name order.
 
 ### Functions
 
@@ -462,6 +474,13 @@ forwarding opts to cmdyaml.NewParser.
 ### Methods
 
 ```go
+func (c *Config) AddActionPermissions(action string, exprs ...string) error
+```
+AddActionPermissions appends exprs to the Permissions of the allow action
+called action. It returns an error if there is no such action.
+
+
+```go
 func (c *Config) AddAllow(actions ...ActionSpec)
 ```
 AddAllow appends copies of one or more allow ActionSpecs to c.Allow.
@@ -475,9 +494,17 @@ c.Allow.
 
 
 ```go
-func (c *Config) AddDeny(actions ...ActionSpec)
+func (c *Config) AddApplyPermission(name string, actions ...string)
 ```
-AddDeny appends copies of one or more deny ActionSpecs to c.Deny.
+AddApplyPermission adds the named allow actions to ApplyPermissions[name],
+applying that permission set to them. Use AllActions to apply it to every
+allow action. It does nothing if actions is empty.
+
+
+```go
+func (c *Config) AddDeny(actions ...DenySpec)
+```
+AddDeny appends copies of one or more DenySpecs to c.Deny.
 
 
 ```go
@@ -643,6 +670,23 @@ expressions when a name already exists in c.
 
 
 ```go
+func (c *Config) RemoveActionPermissions(action string, exprs ...string) error
+```
+RemoveActionPermissions removes every occurrence of each of exprs from
+the Permissions of the allow action called action. Expressions must match
+exactly, as written in the configuration, and those not present are ignored.
+It returns an error if there is no such action.
+
+
+```go
+func (c *Config) RemoveApplyPermission(name string, actions ...string)
+```
+RemoveApplyPermission removes the named allow actions, or AllActions,
+from ApplyPermissions[name], deleting the entry once it is empty. It does
+nothing if actions is empty.
+
+
+```go
 func (c *Config) UseForAllAllow(names ...string)
 ```
 UseForAllAllow appends use(names...) to the Permissions of every action in
@@ -735,6 +779,27 @@ single-use. Expired does not use the Decision.
 func (d *Decision) Reason() string
 ```
 Reason returns the explanation or matched rule for the decision.
+
+
+
+
+### Type DenySpec
+```go
+type DenySpec struct {
+	Name  string      `yaml:"name,omitempty" json:"name,omitempty"`
+	Match ActionMatch `yaml:"match" json:"match"`
+}
+```
+DenySpec defines a command that is always denied. Name is optional and is
+used for diagnostics.
+
+### Methods
+
+```go
+func (s DenySpec) NameOrMatch() string
+```
+NameOrMatch returns s.Name if non-empty, or the text of the match for
+anonymous actions.
 
 
 
@@ -1248,6 +1313,9 @@ permissions:                        # optional: named, reusable sets of permissi
     - env_allow('^PATH$', '^GOPATH$')
     - env_rm('^AWS_.*$')
 
+apply_permissions:                  # optional: apply named sets to allow actions
+  go-env: [all]                     # 'all' or a list of allow action names
+
 deny:                               # evaluated first; a match always denies
   - name: no-push
     match: '^git\s+push\b'
@@ -1268,16 +1336,24 @@ allow:
 | Field | Type | Description |
 |-------|------|-------------|
 | `permissions` | map of name to list of expressions | Named permission sets, referenced with `use(...)`. Optional. |
-| `deny` | list of actions | Commands that are always denied. They have no `permissions`. |
+| `apply_permissions` | map of name to list of action names | Applies the named permission set to the listed `allow` actions, or to every `allow` action if the list contains `all`. Optional. |
+| `deny` | list of actions | Commands that are always denied. They have only a `name` and `match`; a `permissions` field is a parse error. |
 | `allow` | list of actions | Commands that are allowed, and what each may do. |
 
 Each action has:
 
 | Field | Description |
 |-------|-------------|
-| `name` | Optional, but must be unique across `deny` and `allow` if present. It is reported in the `Decision` and may be matched by `action(...)`. |
+| `name` | Optional, but must be unique across `deny` and `allow` if present, and cannot be `all`. It is reported in the `Decision`, may be matched by `action(...)` and is how `apply_permissions` refers to an `allow` action. |
 | `match` | How the command line is matched, see below. Required. |
-| `permissions` | A list of permission expressions. Allowed on `allow` actions only; supplying them on a `deny` action is an error, as is any other configuration that would be silently ignored. |
+| `permissions` | A list of permission expressions. `allow` actions only. |
+
+Each key of `apply_permissions` must be a set defined in `permissions`, and each
+listed action an existing named `allow` action, otherwise compilation fails.
+`apply_permissions: {base: [all]}` is equivalent to adding `use('base')` to every
+`allow` action, placed before the action's own `permissions` so that an action
+can refine a shared base, for example `env_new()` followed by its own
+`env_set(...)`. Sets are applied in sorted name order.
 
 ### Matching commands
 

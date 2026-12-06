@@ -21,16 +21,38 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// AllActions is the name that, in Config.ApplyPermissions, refers to every
+// allow action. It cannot be used as an action name.
+const AllActions = "all"
+
 // Config defines named permission sets and allow/deny action rules.
+// ApplyPermissions maps the name of a permission set in Permissions to the
+// names of the allow actions, or AllActions, that gain use(name) before their
+// own Permissions, so that an action can refine a shared base such as env_new().
+// Sets are applied in sorted name order.
 type Config struct {
-	Permissions map[string][]string `yaml:"permissions,omitempty" json:"permissions,omitempty"`
-	Deny        []ActionSpec        `yaml:"deny,omitempty" json:"deny,omitempty"`
-	Allow       []ActionSpec        `yaml:"allow,omitempty" json:"allow,omitempty"`
+	Permissions      map[string][]string `yaml:"permissions,omitempty" json:"permissions,omitempty"`
+	ApplyPermissions map[string][]string `yaml:"apply_permissions,omitempty" json:"apply_permissions,omitempty"`
+	Deny             []DenySpec          `yaml:"deny,omitempty" json:"deny,omitempty"`
+	Allow            []ActionSpec        `yaml:"allow,omitempty" json:"allow,omitempty"`
 }
 
-// ActionSpec defines a single action matcher and its associated permissions.
-// Name is optional and only required when another action references this
-// action by name or for diagnostics.
+// DenySpec defines a command that is always denied. Name is optional and is
+// used for diagnostics.
+type DenySpec struct {
+	Name  string      `yaml:"name,omitempty" json:"name,omitempty"`
+	Match ActionMatch `yaml:"match" json:"match"`
+}
+
+// NameOrMatch returns s.Name if non-empty, or the text of the match for
+// anonymous actions.
+func (s DenySpec) NameOrMatch() string {
+	return nameOrMatch(s.Name, s.Match)
+}
+
+// ActionSpec defines a single allowed action matcher and its associated
+// permissions. Name is optional and only required when ApplyPermissions or
+// another action references this action by name, or for diagnostics.
 type ActionSpec struct {
 	Name        string      `yaml:"name,omitempty" json:"name,omitempty"`
 	Match       ActionMatch `yaml:"match" json:"match"`
@@ -40,15 +62,19 @@ type ActionSpec struct {
 // NameOrMatch returns s.Name if non-empty, or the text of the match for
 // anonymous actions.
 func (s ActionSpec) NameOrMatch() string {
+	return nameOrMatch(s.Name, s.Match)
+}
+
+func nameOrMatch(name string, m ActionMatch) string {
 	switch {
-	case s.Name != "":
-		return s.Name
-	case s.Match.Raw != "":
-		return s.Match.Raw
-	case s.Match.Command != "":
-		return s.Match.Command
+	case name != "":
+		return name
+	case m.Raw != "":
+		return m.Raw
+	case m.Command != "":
+		return m.Command
 	}
-	return s.Match.Program
+	return m.Program
 }
 
 // ActionMatch specifies how a command line (argv) is matched, either via a

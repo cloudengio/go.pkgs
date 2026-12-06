@@ -55,14 +55,24 @@ func (c *Config) Clone() *Config {
 		return nil
 	}
 	out := &Config{}
-	if c.Permissions != nil {
-		out.Permissions = make(map[string][]string, len(c.Permissions))
-		for k, v := range c.Permissions {
-			out.Permissions[k] = slices.Clone(v)
-		}
+	out.Permissions = cloneStringSliceMap(c.Permissions)
+	out.ApplyPermissions = cloneStringSliceMap(c.ApplyPermissions)
+	out.Deny = slices.Clone(c.Deny)
+	for i := range out.Deny {
+		out.Deny[i].Match.Args = slices.Clone(out.Deny[i].Match.Args)
 	}
-	out.Deny = cloneActionSpecs(c.Deny)
 	out.Allow = cloneActionSpecs(c.Allow)
+	return out
+}
+
+func cloneStringSliceMap(m map[string][]string) map[string][]string {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string][]string, len(m))
+	for k, v := range m {
+		out[k] = slices.Clone(v)
+	}
 	return out
 }
 
@@ -93,9 +103,79 @@ func (c *Config) AddAllow(actions ...ActionSpec) {
 	c.Allow = append(c.Allow, cloneActionSpecs(actions)...)
 }
 
-// AddDeny appends copies of one or more deny ActionSpecs to c.Deny.
-func (c *Config) AddDeny(actions ...ActionSpec) {
-	c.Deny = append(c.Deny, cloneActionSpecs(actions)...)
+// AddDeny appends copies of one or more DenySpecs to c.Deny.
+func (c *Config) AddDeny(actions ...DenySpec) {
+	for _, a := range actions {
+		a.Match.Args = slices.Clone(a.Match.Args)
+		c.Deny = append(c.Deny, a)
+	}
+}
+
+// AddApplyPermission adds the named allow actions to ApplyPermissions[name],
+// applying that permission set to them. Use AllActions to apply it to every
+// allow action. It does nothing if actions is empty.
+func (c *Config) AddApplyPermission(name string, actions ...string) {
+	if len(actions) == 0 {
+		return
+	}
+	if c.ApplyPermissions == nil {
+		c.ApplyPermissions = make(map[string][]string)
+	}
+	c.ApplyPermissions[name] = append(c.ApplyPermissions[name], actions...)
+}
+
+// RemoveApplyPermission removes the named allow actions, or AllActions, from
+// ApplyPermissions[name], deleting the entry once it is empty. It does nothing
+// if actions is empty.
+func (c *Config) RemoveApplyPermission(name string, actions ...string) {
+	if len(actions) == 0 {
+		return
+	}
+	left := slices.DeleteFunc(c.ApplyPermissions[name], func(a string) bool {
+		return slices.Contains(actions, a)
+	})
+	if len(left) == 0 {
+		delete(c.ApplyPermissions, name)
+		return
+	}
+	c.ApplyPermissions[name] = left
+}
+
+// AddActionPermissions appends exprs to the Permissions of the allow action
+// called action. It returns an error if there is no such action.
+func (c *Config) AddActionPermissions(action string, exprs ...string) error {
+	i, err := c.allowIndex(action)
+	if err != nil {
+		return err
+	}
+	c.Allow[i].Permissions = append(c.Allow[i].Permissions, exprs...)
+	return nil
+}
+
+// RemoveActionPermissions removes every occurrence of each of exprs from the
+// Permissions of the allow action called action. Expressions must match
+// exactly, as written in the configuration, and those not present are ignored.
+// It returns an error if there is no such action.
+func (c *Config) RemoveActionPermissions(action string, exprs ...string) error {
+	i, err := c.allowIndex(action)
+	if err != nil {
+		return err
+	}
+	c.Allow[i].Permissions = slices.DeleteFunc(c.Allow[i].Permissions, func(e string) bool {
+		return slices.Contains(exprs, e)
+	})
+	return nil
+}
+
+func (c *Config) allowIndex(action string) (int, error) {
+	if action != "" {
+		for i := range c.Allow {
+			if c.Allow[i].Name == action {
+				return i, nil
+			}
+		}
+	}
+	return 0, fmt.Errorf("unknown allow action %q", action)
 }
 
 // AddAllowPermission appends exprs to the Permissions of every action in

@@ -16,6 +16,9 @@ permissions:                        # optional: named, reusable sets of permissi
     - env_allow('^PATH$', '^GOPATH$')
     - env_rm('^AWS_.*$')
 
+apply_permissions:                  # optional: apply named sets to allow actions
+  go-env: [all]                     # 'all' or a list of allow action names
+
 deny:                               # evaluated first; a match always denies
   - name: no-push
     match: '^git\s+push\b'
@@ -36,16 +39,24 @@ allow:
 | Field | Type | Description |
 |-------|------|-------------|
 | `permissions` | map of name to list of expressions | Named permission sets, referenced with `use(...)`. Optional. |
-| `deny` | list of actions | Commands that are always denied. They have no `permissions`. |
+| `apply_permissions` | map of name to list of action names | Applies the named permission set to the listed `allow` actions, or to every `allow` action if the list contains `all`. Optional. |
+| `deny` | list of actions | Commands that are always denied. They have only a `name` and `match`; a `permissions` field is a parse error. |
 | `allow` | list of actions | Commands that are allowed, and what each may do. |
 
 Each action has:
 
 | Field | Description |
 |-------|-------------|
-| `name` | Optional, but must be unique across `deny` and `allow` if present. It is reported in the `Decision` and may be matched by `action(...)`. |
+| `name` | Optional, but must be unique across `deny` and `allow` if present, and cannot be `all`. It is reported in the `Decision`, may be matched by `action(...)` and is how `apply_permissions` refers to an `allow` action. |
 | `match` | How the command line is matched, see below. Required. |
-| `permissions` | A list of permission expressions. Allowed on `allow` actions only; supplying them on a `deny` action is an error, as is any other configuration that would be silently ignored. |
+| `permissions` | A list of permission expressions. `allow` actions only. |
+
+Each key of `apply_permissions` must be a set defined in `permissions`, and each
+listed action an existing named `allow` action, otherwise compilation fails.
+`apply_permissions: {base: [all]}` is equivalent to adding `use('base')` to every
+`allow` action, placed before the action's own `permissions` so that an action
+can refine a shared base, for example `env_new()` followed by its own
+`env_set(...)`. Sets are applied in sorted name order.
 
 ### Matching commands
 
