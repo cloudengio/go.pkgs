@@ -57,6 +57,12 @@ func (c *Config) Clone() *Config {
 	out := &Config{}
 	out.Permissions = cloneStringSliceMap(c.Permissions)
 	out.ApplyPermissions = cloneStringSliceMap(c.ApplyPermissions)
+	if c.Network != nil {
+		out.Network = make(map[string]NetworkACLConfig, len(c.Network))
+		for k, v := range c.Network {
+			out.Network[k] = v.Clone()
+		}
+	}
 	out.Deny = slices.Clone(c.Deny)
 	for i := range out.Deny {
 		out.Deny[i].Match.Args = slices.Clone(out.Deny[i].Match.Args)
@@ -96,6 +102,85 @@ func (c *Config) AddPermission(name string, exprs ...string) {
 		c.Permissions = make(map[string][]string)
 	}
 	c.Permissions[name] = append(c.Permissions[name], exprs...)
+}
+
+// AddNetwork sets the named network ACL in c.Network, creating the map if it
+// does not yet exist.
+func (c *Config) AddNetwork(name string, acl NetworkACLConfig) {
+	if c.Network == nil {
+		c.Network = make(map[string]NetworkACLConfig)
+	}
+	c.Network[name] = acl.Clone()
+}
+
+// NetworkACLs returns the NetworkACLConfigs configured for the allow action
+// called action (including those inherited via apply_permissions and use(...)).
+// If the action has no netacl(...) rules, it returns nil, nil (networking is
+// disabled).
+func (c *Config) NetworkACLs(action string) ([]NetworkACLConfig, error) {
+	i, err := c.allowIndex(action)
+	if err != nil {
+		return nil, err
+	}
+	exprs := append(c.applied(c.Allow[i].Name), c.Allow[i].Permissions...)
+	return c.collectNetACLs(exprs, make(map[string]bool))
+}
+
+func (c *Config) collectNetACLs(exprs []string, visiting map[string]bool) ([]NetworkACLConfig, error) {
+	var out []NetworkACLConfig
+	for _, raw := range exprs {
+		expr, err := parseExpr(raw)
+		if err != nil {
+			return nil, err
+		}
+		switch expr.name {
+		case "use":
+			if expr.deny {
+				return nil, fmt.Errorf("cannot negate use(...) in %q", raw)
+			}
+			for _, ref := range expr.args {
+				if visiting[ref] {
+					return nil, fmt.Errorf("cyclic permission reference involving %q", ref)
+				}
+				sub, ok := c.Permissions[ref]
+				if !ok {
+					return nil, fmt.Errorf("unknown named permission %q", ref)
+				}
+				visiting[ref] = true
+				nested, err := c.collectNetACLs(sub, visiting)
+				delete(visiting, ref)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, nested...)
+			}
+		case FuncNetACL:
+			acls, err := c.resolveNetACLCall(expr, raw)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, acls...)
+		}
+	}
+	return out, nil
+}
+
+func (c *Config) resolveNetACLCall(expr parsedExpr, raw string) ([]NetworkACLConfig, error) {
+	if expr.deny {
+		return nil, fmt.Errorf("cannot negate %s(...) in %q", FuncNetACL, raw)
+	}
+	if len(expr.args) == 0 {
+		return nil, fmt.Errorf("%s() requires at least one network ACL name", FuncNetACL)
+	}
+	out := make([]NetworkACLConfig, len(expr.args))
+	for i, ref := range expr.args {
+		acl, ok := c.Network[ref]
+		if !ok {
+			return nil, fmt.Errorf("unknown network ACL %q in %q", ref, raw)
+		}
+		out[i] = acl.Clone()
+	}
+	return out, nil
 }
 
 // AddAllow appends copies of one or more allow ActionSpecs to c.Allow.

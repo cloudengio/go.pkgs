@@ -31,10 +31,11 @@ const AllActions = "all"
 // own Permissions, so that an action can refine a shared base such as env_new().
 // Sets are applied in sorted name order.
 type Config struct {
-	Permissions      map[string][]string `yaml:"permissions,omitempty" json:"permissions,omitempty"`
-	ApplyPermissions map[string][]string `yaml:"apply_permissions,omitempty" json:"apply_permissions,omitempty"`
-	Deny             []DenySpec          `yaml:"deny,omitempty" json:"deny,omitempty"`
-	Allow            []ActionSpec        `yaml:"allow,omitempty" json:"allow,omitempty"`
+	Permissions      map[string][]string         `yaml:"permissions,omitempty" json:"permissions,omitempty"`
+	ApplyPermissions map[string][]string         `yaml:"apply_permissions,omitempty" json:"apply_permissions,omitempty"`
+	Network          map[string]NetworkACLConfig `yaml:"network,omitempty" json:"network,omitempty"`
+	Deny             []DenySpec                  `yaml:"deny,omitempty" json:"deny,omitempty"`
+	Allow            []ActionSpec                `yaml:"allow,omitempty" json:"allow,omitempty"`
 }
 
 // DenySpec defines a command that is always denied. Name is optional and is

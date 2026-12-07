@@ -682,6 +682,7 @@ func TestReservedFuncs(t *testing.T) {
 		"use",
 		"allow",
 		"deny",
+		permissions.FuncNetACL,
 		permissions.FuncEnvNew,
 		permissions.FuncEnvAllow,
 		permissions.FuncEnvRemove,
