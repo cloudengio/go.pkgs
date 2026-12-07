@@ -180,11 +180,41 @@ func validateURLRegexp(kind, pat string) error {
 	return nil
 }
 
-// NetworkACLConfig combines domain, IP, and URL access control list
+// PortACLConfig defines allow and deny lists of TCP/UDP destination ports.
+type PortACLConfig struct {
+	Allow []int `yaml:"allow,omitempty" json:"allow,omitempty"`
+	Deny  []int `yaml:"deny,omitempty" json:"deny,omitempty"`
+}
+
+// Clone returns a deep copy of c.
+func (c PortACLConfig) Clone() PortACLConfig {
+	c.Allow = slices.Clone(c.Allow)
+	c.Deny = slices.Clone(c.Deny)
+	return c
+}
+
+// Validate checks that every entry in Allow and Deny is a valid port number
+// in 1..65535.
+func (c PortACLConfig) Validate() error {
+	for _, port := range c.Allow {
+		if port <= 0 || port > 65535 {
+			return fmt.Errorf("port acl allow: invalid port %d", port)
+		}
+	}
+	for _, port := range c.Deny {
+		if port <= 0 || port > 65535 {
+			return fmt.Errorf("port acl deny: invalid port %d", port)
+		}
+	}
+	return nil
+}
+
+// NetworkACLConfig combines domain, IP, port, and URL access control list
 // configurations.
 type NetworkACLConfig struct {
 	Domains DomainACLConfig `yaml:"domains,omitempty" json:"domains,omitempty"`
 	IPs     IPACLConfig     `yaml:"ips,omitempty" json:"ips,omitempty"`
+	Ports   PortACLConfig   `yaml:"ports,omitempty" json:"ports,omitempty"`
 	URLs    URLACLConfig    `yaml:"urls,omitempty" json:"urls,omitempty"`
 }
 
@@ -192,11 +222,12 @@ type NetworkACLConfig struct {
 func (c NetworkACLConfig) Clone() NetworkACLConfig {
 	c.Domains = c.Domains.Clone()
 	c.IPs = c.IPs.Clone()
+	c.Ports = c.Ports.Clone()
 	c.URLs = c.URLs.Clone()
 	return c
 }
 
-// Validate validates Domains, IPs, and URLs.
+// Validate validates Domains, IPs, Ports, and URLs.
 func (c NetworkACLConfig) Validate() error {
 	if err := c.Domains.Validate(); err != nil {
 		return err
@@ -204,5 +235,53 @@ func (c NetworkACLConfig) Validate() error {
 	if err := c.IPs.Validate(); err != nil {
 		return err
 	}
+	if err := c.Ports.Validate(); err != nil {
+		return err
+	}
 	return c.URLs.Validate()
+}
+
+// MergeNetworkACLs combines multiple NetworkACLConfigs (for example, those
+// returned by Config.NetworkACLs or Decision.NetACLs) into a single
+// NetworkACLConfig. Slices are combined preserving first-seen order without
+// duplicates, and boolean flags are ORed. Because setting AllowAll overrides a
+// scoped allowlist, merged Domains.Allow (or IPs.Allow) is cleared whenever any
+// input sets Domains.AllowAll (or IPs.AllowAll).
+func MergeNetworkACLs(acls ...NetworkACLConfig) NetworkACLConfig {
+	var out NetworkACLConfig
+	for _, acl := range acls {
+		out.Domains.Allow = appendUnique(out.Domains.Allow, acl.Domains.Allow)
+		out.Domains.Deny = appendUnique(out.Domains.Deny, acl.Domains.Deny)
+		out.Domains.AllowAll = out.Domains.AllowAll || acl.Domains.AllowAll
+
+		out.IPs.Allow = appendUnique(out.IPs.Allow, acl.IPs.Allow)
+		out.IPs.Deny = appendUnique(out.IPs.Deny, acl.IPs.Deny)
+		out.IPs.AllowPrivate = out.IPs.AllowPrivate || acl.IPs.AllowPrivate
+		out.IPs.AllowRaw = out.IPs.AllowRaw || acl.IPs.AllowRaw
+		out.IPs.AllowAll = out.IPs.AllowAll || acl.IPs.AllowAll
+
+		out.Ports.Allow = appendUnique(out.Ports.Allow, acl.Ports.Allow)
+		out.Ports.Deny = appendUnique(out.Ports.Deny, acl.Ports.Deny)
+
+		out.URLs.AllowPrefixes = appendUnique(out.URLs.AllowPrefixes, acl.URLs.AllowPrefixes)
+		out.URLs.DenyPrefixes = appendUnique(out.URLs.DenyPrefixes, acl.URLs.DenyPrefixes)
+		out.URLs.AllowRegexps = appendUnique(out.URLs.AllowRegexps, acl.URLs.AllowRegexps)
+		out.URLs.DenyRegexps = appendUnique(out.URLs.DenyRegexps, acl.URLs.DenyRegexps)
+	}
+	if out.Domains.AllowAll {
+		out.Domains.Allow = nil
+	}
+	if out.IPs.AllowAll {
+		out.IPs.Allow = nil
+	}
+	return out
+}
+
+func appendUnique[T comparable](dst, src []T) []T {
+	for _, v := range src {
+		if !slices.Contains(dst, v) {
+			dst = append(dst, v)
+		}
+	}
+	return dst
 }

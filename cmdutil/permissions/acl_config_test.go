@@ -42,6 +42,34 @@ func TestURLACLConfig(t *testing.T) {
 	}
 }
 
+func TestPortACLConfig(t *testing.T) {
+	cfg := permissions.PortACLConfig{
+		Allow: []int{80, 443},
+		Deny:  []int{22, 25},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate failed: %v", err)
+	}
+	cloned := cfg.Clone()
+	cloned.Allow[0] = 8080
+	cloned.Deny[0] = 3306
+	if cfg.Allow[0] != 80 || cfg.Deny[0] != 22 {
+		t.Errorf("Clone mutated original: %+v", cfg)
+	}
+
+	for _, bad := range []permissions.PortACLConfig{
+		{Allow: []int{0}},
+		{Allow: []int{-1}},
+		{Allow: []int{65536}},
+		{Deny: []int{0}},
+		{Deny: []int{70000}},
+	} {
+		if err := bad.Validate(); err == nil {
+			t.Errorf("expected Validate error for %+v", bad)
+		}
+	}
+}
+
 func TestIPACLConfig(t *testing.T) {
 	cfg := permissions.IPACLConfig{
 		Allow:        []string{"93.184.216.0/24", "2606:2800:220::/48", "127.0.0.1"},
@@ -120,6 +148,12 @@ ips:
     - 93.184.216.100
   allow_private: true
   allow_raw: true
+ports:
+  allow:
+    - 443
+    - 8443
+  deny:
+    - 22
 `
 	var cfg permissions.NetworkACLConfig
 	p := cmdyaml.NewParser(cmdyaml.WithStrictFields(true))
@@ -140,6 +174,8 @@ ips:
 	}
 	if !slices.Equal(fromJSON.Domains.Allow, cfg.Domains.Allow) ||
 		!slices.Equal(fromJSON.IPs.Deny, cfg.IPs.Deny) ||
+		!slices.Equal(fromJSON.Ports.Allow, cfg.Ports.Allow) ||
+		!slices.Equal(fromJSON.Ports.Deny, cfg.Ports.Deny) ||
 		!fromJSON.IPs.AllowPrivate || !fromJSON.IPs.AllowRaw {
 		t.Errorf("JSON round-trip mismatch: %+v", fromJSON)
 	}
@@ -147,7 +183,8 @@ ips:
 	cloned := cfg.Clone()
 	cloned.Domains.Allow[0] = "x"
 	cloned.IPs.Allow[0] = "1.2.3.4"
-	if cfg.Domains.Allow[0] != "api.example.com" || cfg.IPs.Allow[0] != "93.184.216.0/24" {
+	cloned.Ports.Allow[0] = 80
+	if cfg.Domains.Allow[0] != "api.example.com" || cfg.IPs.Allow[0] != "93.184.216.0/24" || cfg.Ports.Allow[0] != 443 {
 		t.Errorf("Clone mutated original: %+v", cfg)
 	}
 }
@@ -277,6 +314,7 @@ func TestConfigNetworkAndNetACLErrors(t *testing.T) {
 		"allow:\n  - match: x\n    permissions: [\"netacl('nope')\"]\n",
 		"network:\n  g: {}\nallow:\n  - match: x\n    permissions: [\"!netacl('g')\"]\n",
 		"network:\n  g:\n    ips:\n      allow: [bad-ip]\n",
+		"network:\n  g:\n    ports:\n      allow: [70000]\n",
 	} {
 		badCfg, err := permissions.ParseYAML([]byte(badSpec))
 		if err != nil {
@@ -285,5 +323,136 @@ func TestConfigNetworkAndNetACLErrors(t *testing.T) {
 		if _, err := badCfg.Compile(t.Context(), permissions.DefaultRegistry(), testRegistry()); err == nil {
 			t.Errorf("expected Compile error for %q", badSpec)
 		}
+	}
+}
+
+func TestMergeNetworkACLs(t *testing.T) {
+	if got := permissions.MergeNetworkACLs(); len(got.Domains.Allow) != 0 || got.Domains.AllowAll || got.IPs.AllowAll {
+		t.Fatalf("expected zero NetworkACLConfig, got %+v", got)
+	}
+
+	a := permissions.NetworkACLConfig{
+		Domains: permissions.DomainACLConfig{
+			Allow: []string{"api.github.com", "*.golang.org"},
+			Deny:  []string{"evil.example"},
+		},
+		IPs: permissions.IPACLConfig{
+			Allow: []string{"93.184.216.0/24"},
+			Deny:  []string{"93.184.216.5"},
+		},
+		Ports: permissions.PortACLConfig{
+			Allow: []int{443},
+			Deny:  []int{22},
+		},
+		URLs: permissions.URLACLConfig{
+			AllowPrefixes: []string{"https://api.github.com/repos/"},
+			DenyPrefixes:  []string{"https://api.github.com/admin"},
+			AllowRegexps:  []string{`^https://.*`},
+			DenyRegexps:   []string{`/secret/`},
+		},
+	}
+	b := permissions.NetworkACLConfig{
+		Domains: permissions.DomainACLConfig{
+			Allow: []string{"*.golang.org", "proxy.golang.org"},
+			Deny:  []string{"evil.example", "bad.golang.org"},
+		},
+		IPs: permissions.IPACLConfig{
+			Allow:        []string{"93.184.216.0/24", "10.0.0.0/8"},
+			Deny:         []string{"93.184.216.5"},
+			AllowPrivate: true,
+			AllowRaw:     true,
+		},
+		Ports: permissions.PortACLConfig{
+			Allow: []int{443, 8443},
+			Deny:  []int{22, 25},
+		},
+		URLs: permissions.URLACLConfig{
+			AllowPrefixes: []string{"https://proxy.golang.org/"},
+			DenyRegexps:   []string{`/secret/`, `/internal/`},
+		},
+	}
+
+	merged := permissions.MergeNetworkACLs(a, b)
+	want := permissions.NetworkACLConfig{
+		Domains: permissions.DomainACLConfig{
+			Allow: []string{"api.github.com", "*.golang.org", "proxy.golang.org"},
+			Deny:  []string{"evil.example", "bad.golang.org"},
+		},
+		IPs: permissions.IPACLConfig{
+			Allow:        []string{"93.184.216.0/24", "10.0.0.0/8"},
+			Deny:         []string{"93.184.216.5"},
+			AllowPrivate: true,
+			AllowRaw:     true,
+		},
+		Ports: permissions.PortACLConfig{
+			Allow: []int{443, 8443},
+			Deny:  []int{22, 25},
+		},
+		URLs: permissions.URLACLConfig{
+			AllowPrefixes: []string{"https://api.github.com/repos/", "https://proxy.golang.org/"},
+			DenyPrefixes:  []string{"https://api.github.com/admin"},
+			AllowRegexps:  []string{`^https://.*`},
+			DenyRegexps:   []string{`/secret/`, `/internal/`},
+		},
+	}
+	assertNetworkACLConfigEqual(t, merged, want)
+
+	// Mutating merged must not mutate inputs.
+	merged.Domains.Allow[0] = "changed"
+	if a.Domains.Allow[0] != "api.github.com" {
+		t.Errorf("MergeNetworkACLs aliased input slice")
+	}
+}
+
+func assertNetworkACLConfigEqual(t *testing.T, got, want permissions.NetworkACLConfig) {
+	t.Helper()
+	assertSliceEq(t, "Domains.Allow", got.Domains.Allow, want.Domains.Allow)
+	assertSliceEq(t, "Domains.Deny", got.Domains.Deny, want.Domains.Deny)
+	assertSliceEq(t, "IPs.Allow", got.IPs.Allow, want.IPs.Allow)
+	assertSliceEq(t, "IPs.Deny", got.IPs.Deny, want.IPs.Deny)
+	assertSliceEq(t, "Ports.Allow", got.Ports.Allow, want.Ports.Allow)
+	assertSliceEq(t, "Ports.Deny", got.Ports.Deny, want.Ports.Deny)
+	assertSliceEq(t, "URLs.AllowPrefixes", got.URLs.AllowPrefixes, want.URLs.AllowPrefixes)
+	assertSliceEq(t, "URLs.DenyPrefixes", got.URLs.DenyPrefixes, want.URLs.DenyPrefixes)
+	assertSliceEq(t, "URLs.AllowRegexps", got.URLs.AllowRegexps, want.URLs.AllowRegexps)
+	assertSliceEq(t, "URLs.DenyRegexps", got.URLs.DenyRegexps, want.URLs.DenyRegexps)
+	if got.Domains.AllowAll != want.Domains.AllowAll ||
+		got.IPs.AllowPrivate != want.IPs.AllowPrivate ||
+		got.IPs.AllowRaw != want.IPs.AllowRaw ||
+		got.IPs.AllowAll != want.IPs.AllowAll {
+		t.Errorf("flags mismatch: got=(%+v,%+v) want=(%+v,%+v)", got.Domains, got.IPs, want.Domains, want.IPs)
+	}
+}
+
+func assertSliceEq[T comparable](t *testing.T, name string, got, want []T) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Errorf("%s = %v, want %v", name, got, want)
+	}
+}
+
+func TestMergeNetworkACLsAllowAll(t *testing.T) {
+	scoped := permissions.NetworkACLConfig{
+		Domains: permissions.DomainACLConfig{
+			Allow: []string{"api.github.com"},
+			Deny:  []string{"evil.example"},
+		},
+		IPs: permissions.IPACLConfig{
+			Allow: []string{"93.184.216.0/24"},
+			Deny:  []string{"93.184.216.5"},
+		},
+	}
+	wide := permissions.MergeNetworkACLs(scoped, permissions.NetworkACLConfig{
+		Domains: permissions.DomainACLConfig{AllowAll: true},
+		IPs:     permissions.IPACLConfig{AllowAll: true},
+	})
+	if !wide.Domains.AllowAll || wide.Domains.Allow != nil {
+		t.Errorf("expected cleared Domains.Allow with AllowAll, got %+v", wide.Domains)
+	}
+	if !wide.IPs.AllowAll || wide.IPs.Allow != nil {
+		t.Errorf("expected cleared IPs.Allow with AllowAll, got %+v", wide.IPs)
+	}
+	if !slices.Equal(wide.Domains.Deny, []string{"evil.example"}) || !slices.Equal(wide.IPs.Deny, []string{"93.184.216.5"}) {
+		t.Errorf("deny rules were lost during AllowAll merge: %+v", wide)
 	}
 }

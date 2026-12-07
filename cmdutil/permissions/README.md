@@ -1213,11 +1213,26 @@ granted.
 type NetworkACLConfig struct {
 	Domains DomainACLConfig `yaml:"domains,omitempty" json:"domains,omitempty"`
 	IPs     IPACLConfig     `yaml:"ips,omitempty" json:"ips,omitempty"`
+	Ports   PortACLConfig   `yaml:"ports,omitempty" json:"ports,omitempty"`
 	URLs    URLACLConfig    `yaml:"urls,omitempty" json:"urls,omitempty"`
 }
 ```
-NetworkACLConfig combines domain, IP, and URL access control list
+NetworkACLConfig combines domain, IP, port, and URL access control list
 configurations.
+
+### Functions
+
+```go
+func MergeNetworkACLs(acls ...NetworkACLConfig) NetworkACLConfig
+```
+MergeNetworkACLs combines multiple NetworkACLConfigs (for example,
+those returned by Config.NetworkACLs or Decision.NetACLs) into a single
+NetworkACLConfig. Slices are combined preserving first-seen order without
+duplicates, and boolean flags are ORed. Because setting AllowAll overrides
+a scoped allowlist, merged Domains.Allow (or IPs.Allow) is cleared whenever
+any input sets Domains.AllowAll (or IPs.AllowAll).
+
+
 
 ### Methods
 
@@ -1230,7 +1245,7 @@ Clone returns a deep copy of c.
 ```go
 func (c NetworkACLConfig) Validate() error
 ```
-Validate validates Domains, IPs, and URLs.
+Validate validates Domains, IPs, Ports, and URLs.
 
 
 
@@ -1274,6 +1289,32 @@ CheckAction evaluates argv against the policy's deny actions and then its
 allow actions, returning a Decision containing the requested argv, filtered
 environment, and granted/denied Permission instances. Denied decisions
 (including when KillSwitch is active) are returned already expired.
+
+
+
+
+### Type PortACLConfig
+```go
+type PortACLConfig struct {
+	Allow []int `yaml:"allow,omitempty" json:"allow,omitempty"`
+	Deny  []int `yaml:"deny,omitempty" json:"deny,omitempty"`
+}
+```
+PortACLConfig defines allow and deny lists of TCP/UDP destination ports.
+
+### Methods
+
+```go
+func (c PortACLConfig) Clone() PortACLConfig
+```
+Clone returns a deep copy of c.
+
+
+```go
+func (c PortACLConfig) Validate() error
+```
+Validate checks that every entry in Allow and Deny is a valid port number in
+1..65535.
 
 
 
