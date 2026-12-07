@@ -5,8 +5,10 @@
 package permissions
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,9 +18,16 @@ import (
 // ACLs from Config.Network to a permission set or action.
 const FuncNetACL = "netacl"
 
+// The ACL types below share these semantics: an entry in a Deny list always
+// wins; otherwise a target is permitted if it matches an Allow entry or if
+// AllowAll is set. With neither, nothing is permitted. AllowAll overrides any
+// Allow entries. Several ACLs attached to one action are combined as a union
+// by MergeNetworkACLs. Entries are matched after trimming whitespace and,
+// for domains, lowercasing and removing a trailing dot; consumers must apply
+// the same normalization.
+
 // IPACLConfig defines allow and deny lists of IP addresses or CIDR prefixes,
-// together with policy flags for private/loopback, literal IP, and default
-// allow behavior.
+// together with policy flags for private/loopback and literal IP targets.
 type IPACLConfig struct {
 	Allow []string `yaml:"allow,omitempty" json:"allow,omitempty"`
 	Deny  []string `yaml:"deny,omitempty" json:"deny,omitempty"`
@@ -29,8 +38,7 @@ type IPACLConfig struct {
 	// AllowRaw permits literal IP targets when domain allow rules are also
 	// configured and the IP is not explicitly matched by Allow.
 	AllowRaw bool `yaml:"allow_raw,omitempty" json:"allow_raw,omitempty"`
-	// AllowAll permits connections when Allow is empty (subject to Deny and
-	// AllowPrivate).
+	// AllowAll permits any address (subject to Deny and AllowPrivate).
 	AllowAll bool `yaml:"allow_all,omitempty" json:"allow_all,omitempty"`
 }
 
@@ -44,13 +52,15 @@ func (c IPACLConfig) Clone() IPACLConfig {
 // Validate checks that every entry in Allow and Deny is a valid IP address or
 // CIDR prefix.
 func (c IPACLConfig) Validate() error {
-	for _, entry := range c.Allow {
-		if err := validateIPOrPrefix("allow", entry); err != nil {
-			return err
-		}
+	if err := validateEach("allow", c.Allow, validateIPOrPrefix); err != nil {
+		return err
 	}
-	for _, entry := range c.Deny {
-		if err := validateIPOrPrefix("deny", entry); err != nil {
+	return validateEach("deny", c.Deny, validateIPOrPrefix)
+}
+
+func validateEach[T any](kind string, entries []T, fn func(kind string, entry T) error) error {
+	for _, e := range entries {
+		if err := fn(kind, e); err != nil {
 			return err
 		}
 	}
@@ -78,7 +88,7 @@ func validateIPOrPrefix(kind, raw string) error {
 type DomainACLConfig struct {
 	Allow []string `yaml:"allow,omitempty" json:"allow,omitempty"`
 	Deny  []string `yaml:"deny,omitempty" json:"deny,omitempty"`
-	// AllowAll permits connections when Allow is empty (subject to Deny).
+	// AllowAll permits any domain (subject to Deny).
 	AllowAll bool `yaml:"allow_all,omitempty" json:"allow_all,omitempty"`
 }
 
@@ -92,17 +102,10 @@ func (c DomainACLConfig) Clone() DomainACLConfig {
 // Validate checks that every entry in Allow and Deny is a well-formed domain
 // rule.
 func (c DomainACLConfig) Validate() error {
-	for _, entry := range c.Allow {
-		if err := validateDomainRule("allow", entry); err != nil {
-			return err
-		}
+	if err := validateEach("allow", c.Allow, validateDomainRule); err != nil {
+		return err
 	}
-	for _, entry := range c.Deny {
-		if err := validateDomainRule("deny", entry); err != nil {
-			return err
-		}
-	}
-	return nil
+	return validateEach("deny", c.Deny, validateDomainRule)
 }
 
 func validateDomainRule(kind, raw string) error {
@@ -128,12 +131,16 @@ func validateDomainRule(kind, raw string) error {
 }
 
 // URLACLConfig defines allow and deny lists of URL prefixes and regular
-// expressions.
+// expressions. A URL is allowed if it matches any allow prefix or regexp.
+// Prefixes must be absolute URLs with a host and either a path or a trailing
+// slash, so that "https://example.com/" cannot match "https://example.com.evil.net/".
 type URLACLConfig struct {
 	AllowPrefixes []string `yaml:"allow_prefixes,omitempty" json:"allow_prefixes,omitempty"`
 	DenyPrefixes  []string `yaml:"deny_prefixes,omitempty" json:"deny_prefixes,omitempty"`
 	AllowRegexps  []string `yaml:"allow_regexps,omitempty" json:"allow_regexps,omitempty"`
 	DenyRegexps   []string `yaml:"deny_regexps,omitempty" json:"deny_regexps,omitempty"`
+	// AllowAll permits any URL (subject to the deny rules).
+	AllowAll bool `yaml:"allow_all,omitempty" json:"allow_all,omitempty"`
 }
 
 // Clone returns a deep copy of c.
@@ -145,34 +152,37 @@ func (c URLACLConfig) Clone() URLACLConfig {
 	return c
 }
 
-// Validate checks that every prefix is non-empty and every regexp compiles.
+// Validate checks that every prefix is a well-formed absolute URL prefix and
+// every regexp compiles.
 func (c URLACLConfig) Validate() error {
-	for _, p := range c.AllowPrefixes {
-		if strings.TrimSpace(p) == "" {
-			return fmt.Errorf("url acl allow_prefixes: empty prefix")
-		}
+	if err := validateEach("allow_prefixes", c.AllowPrefixes, validateURLPrefix); err != nil {
+		return err
 	}
-	for _, p := range c.DenyPrefixes {
-		if strings.TrimSpace(p) == "" {
-			return fmt.Errorf("url acl deny_prefixes: empty prefix")
-		}
+	if err := validateEach("deny_prefixes", c.DenyPrefixes, validateURLPrefix); err != nil {
+		return err
 	}
-	for _, pat := range c.AllowRegexps {
-		if err := validateURLRegexp("allow_regexps", pat); err != nil {
-			return err
-		}
+	if err := validateEach("allow_regexps", c.AllowRegexps, validateURLRegexp); err != nil {
+		return err
 	}
-	for _, pat := range c.DenyRegexps {
-		if err := validateURLRegexp("deny_regexps", pat); err != nil {
-			return err
-		}
+	return validateEach("deny_regexps", c.DenyRegexps, validateURLRegexp)
+}
+
+func validateURLPrefix(kind, raw string) error {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return fmt.Errorf("url acl %s: empty prefix", kind)
+	}
+	u, err := url.Parse(p)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil ||
+		(u.Path == "" && !strings.HasSuffix(p, "/")) {
+		return fmt.Errorf("url acl %s: prefix %q must be an absolute http(s) URL with a host and a path or trailing slash", kind, raw)
 	}
 	return nil
 }
 
 func validateURLRegexp(kind, pat string) error {
 	if pat == "" {
-		return fmt.Errorf("url acl %s: empty regexp", kind)
+		return errors.New("url acl " + kind + ": empty regexp")
 	}
 	if _, err := regexp.Compile(pat); err != nil {
 		return fmt.Errorf("url acl %s: invalid regexp %q: %w", kind, pat, err)
@@ -184,6 +194,8 @@ func validateURLRegexp(kind, pat string) error {
 type PortACLConfig struct {
 	Allow []int `yaml:"allow,omitempty" json:"allow,omitempty"`
 	Deny  []int `yaml:"deny,omitempty" json:"deny,omitempty"`
+	// AllowAll permits any port (subject to Deny).
+	AllowAll bool `yaml:"allow_all,omitempty" json:"allow_all,omitempty"`
 }
 
 // Clone returns a deep copy of c.
@@ -196,15 +208,15 @@ func (c PortACLConfig) Clone() PortACLConfig {
 // Validate checks that every entry in Allow and Deny is a valid port number
 // in 1..65535.
 func (c PortACLConfig) Validate() error {
-	for _, port := range c.Allow {
-		if port <= 0 || port > 65535 {
-			return fmt.Errorf("port acl allow: invalid port %d", port)
-		}
+	if err := validateEach("allow", c.Allow, validatePort); err != nil {
+		return err
 	}
-	for _, port := range c.Deny {
-		if port <= 0 || port > 65535 {
-			return fmt.Errorf("port acl deny: invalid port %d", port)
-		}
+	return validateEach("deny", c.Deny, validatePort)
+}
+
+func validatePort(kind string, port int) error {
+	if port <= 0 || port > 65535 {
+		return fmt.Errorf("port acl %s: invalid port %d", kind, port)
 	}
 	return nil
 }
@@ -243,10 +255,12 @@ func (c NetworkACLConfig) Validate() error {
 
 // MergeNetworkACLs combines multiple NetworkACLConfigs (for example, those
 // returned by Config.NetworkACLs or Decision.NetACLs) into a single
-// NetworkACLConfig. Slices are combined preserving first-seen order without
-// duplicates, and boolean flags are ORed. Because setting AllowAll overrides a
-// scoped allowlist, merged Domains.Allow (or IPs.Allow) is cleared whenever any
-// input sets Domains.AllowAll (or IPs.AllowAll).
+// NetworkACLConfig that permits the union of what the inputs allow, and denies
+// the union of what they deny. Slices are combined preserving first-seen order
+// without duplicates, and boolean flags are ORed. Because AllowAll overrides
+// Allow entries, the merged allow lists of Domains, IPs, Ports and URLs are
+// cleared whenever any input sets the corresponding AllowAll. This also applies
+// to a single input, so MergeNetworkACLs(x) is x with those lists normalized.
 func MergeNetworkACLs(acls ...NetworkACLConfig) NetworkACLConfig {
 	var out NetworkACLConfig
 	for _, acl := range acls {
@@ -262,17 +276,25 @@ func MergeNetworkACLs(acls ...NetworkACLConfig) NetworkACLConfig {
 
 		out.Ports.Allow = appendUnique(out.Ports.Allow, acl.Ports.Allow)
 		out.Ports.Deny = appendUnique(out.Ports.Deny, acl.Ports.Deny)
+		out.Ports.AllowAll = out.Ports.AllowAll || acl.Ports.AllowAll
 
 		out.URLs.AllowPrefixes = appendUnique(out.URLs.AllowPrefixes, acl.URLs.AllowPrefixes)
 		out.URLs.DenyPrefixes = appendUnique(out.URLs.DenyPrefixes, acl.URLs.DenyPrefixes)
 		out.URLs.AllowRegexps = appendUnique(out.URLs.AllowRegexps, acl.URLs.AllowRegexps)
 		out.URLs.DenyRegexps = appendUnique(out.URLs.DenyRegexps, acl.URLs.DenyRegexps)
+		out.URLs.AllowAll = out.URLs.AllowAll || acl.URLs.AllowAll
 	}
 	if out.Domains.AllowAll {
 		out.Domains.Allow = nil
 	}
 	if out.IPs.AllowAll {
 		out.IPs.Allow = nil
+	}
+	if out.Ports.AllowAll {
+		out.Ports.Allow = nil
+	}
+	if out.URLs.AllowAll {
+		out.URLs.AllowPrefixes, out.URLs.AllowRegexps = nil, nil
 	}
 	return out
 }

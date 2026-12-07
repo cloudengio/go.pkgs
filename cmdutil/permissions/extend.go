@@ -57,12 +57,7 @@ func (c *Config) Clone() *Config {
 	out := &Config{}
 	out.Permissions = cloneStringSliceMap(c.Permissions)
 	out.ApplyPermissions = cloneStringSliceMap(c.ApplyPermissions)
-	if c.Network != nil {
-		out.Network = make(map[string]NetworkACLConfig, len(c.Network))
-		for k, v := range c.Network {
-			out.Network[k] = v.Clone()
-		}
-	}
+	out.Network = cloneNetworkMap(c.Network)
 	out.Deny = slices.Clone(c.Deny)
 	for i := range out.Deny {
 		out.Deny[i].Match.Args = slices.Clone(out.Deny[i].Match.Args)
@@ -113,10 +108,22 @@ func (c *Config) AddNetwork(name string, acl NetworkACLConfig) {
 	c.Network[name] = acl.Clone()
 }
 
-// NetworkACLs returns the NetworkACLConfigs configured for the allow action
-// called action (including those inherited via apply_permissions and use(...)).
-// If the action has no netacl(...) rules, it returns nil, nil (networking is
-// disabled).
+func cloneNetworkMap(m map[string]NetworkACLConfig) map[string]NetworkACLConfig {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]NetworkACLConfig, len(m))
+	for k, v := range m {
+		out[k] = v.Clone()
+	}
+	return out
+}
+
+// NetworkACLs returns the NetworkACLConfigs configured for the named allow
+// action (including those inherited via apply_permissions and use(...)); an
+// unnamed action cannot be looked up here. If the action has no netacl(...)
+// rules, it returns nil, nil (networking is disabled). The ACLs are
+// alternatives: use MergeNetworkACLs to combine them into one.
 func (c *Config) NetworkACLs(action string) ([]NetworkACLConfig, error) {
 	i, err := c.allowIndex(action)
 	if err != nil {

@@ -33,6 +33,12 @@ func TestURLACLConfig(t *testing.T) {
 	for _, bad := range []permissions.URLACLConfig{
 		{AllowPrefixes: []string{""}},
 		{DenyPrefixes: []string{"   "}},
+		{AllowPrefixes: []string{"https://api.example.com"}},
+		{AllowPrefixes: []string{"api.example.com/v1/"}},
+		{AllowPrefixes: []string{"ftp://example.com/"}},
+		{AllowPrefixes: []string{"https://user@example.com/"}},
+		{DenyPrefixes: []string{"https:///path"}},
+		{DenyPrefixes: []string{"https://exa mple.com/"}},
 		{AllowRegexps: []string{""}},
 		{DenyRegexps: []string{"["}},
 	} {
@@ -454,5 +460,124 @@ func TestMergeNetworkACLsAllowAll(t *testing.T) {
 	}
 	if !slices.Equal(wide.Domains.Deny, []string{"evil.example"}) || !slices.Equal(wide.IPs.Deny, []string{"93.184.216.5"}) {
 		t.Errorf("deny rules were lost during AllowAll merge: %+v", wide)
+	}
+}
+
+func TestURLPrefixBoundary(t *testing.T) {
+	for _, ok := range []string{"https://api.example.com/", "https://api.example.com/v1", "http://localhost:8080/"} {
+		if err := (permissions.URLACLConfig{AllowPrefixes: []string{ok}}).Validate(); err != nil {
+			t.Errorf("%q: %v", ok, err)
+		}
+	}
+}
+
+func TestNetworkACLConfigValidateErrors(t *testing.T) {
+	for _, bad := range []permissions.NetworkACLConfig{
+		{Domains: permissions.DomainACLConfig{Allow: []string{""}}},
+		{IPs: permissions.IPACLConfig{Deny: []string{"x"}}},
+		{Ports: permissions.PortACLConfig{Allow: []int{0}}},
+		{URLs: permissions.URLACLConfig{DenyRegexps: []string{"["}}},
+	} {
+		if err := bad.Validate(); err == nil {
+			t.Errorf("expected error for %+v", bad)
+		}
+	}
+}
+
+// An unrestricted ACL merged with a restricted one must stay unrestricted.
+func TestMergeNetworkACLsPortsAndURLsAllowAll(t *testing.T) {
+	open := permissions.NetworkACLConfig{
+		Ports: permissions.PortACLConfig{AllowAll: true, Deny: []int{22}},
+		URLs:  permissions.URLACLConfig{AllowAll: true, DenyRegexps: []string{`/admin`}},
+	}
+	narrow := permissions.NetworkACLConfig{
+		Ports: permissions.PortACLConfig{Allow: []int{443}},
+		URLs: permissions.URLACLConfig{
+			AllowPrefixes: []string{"https://a.example/"},
+			AllowRegexps:  []string{`^https://b\.example/`},
+		},
+	}
+	for _, order := range [][]permissions.NetworkACLConfig{{open, narrow}, {narrow, open}} {
+		m := permissions.MergeNetworkACLs(order...)
+		if !m.Ports.AllowAll || m.Ports.Allow != nil || !slices.Equal(m.Ports.Deny, []int{22}) {
+			t.Errorf("ports: %+v", m.Ports)
+		}
+		if !m.URLs.AllowAll || m.URLs.AllowPrefixes != nil || m.URLs.AllowRegexps != nil ||
+			!slices.Equal(m.URLs.DenyRegexps, []string{`/admin`}) {
+			t.Errorf("urls: %+v", m.URLs)
+		}
+	}
+}
+
+func TestNetACLUseChains(t *testing.T) {
+	const spec = `
+network:
+  a: {domains: {allow: [a.example]}}
+  b: {domains: {allow: [b.example]}}
+permissions:
+  inner: ["netacl('a')"]
+  outer: ["use('inner')", "netacl('b')"]
+allow:
+  - name: x
+    match: '^x$'
+    permissions: ["use('outer')"]
+`
+	cfg, err := permissions.ParseYAML([]byte(spec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	acls, err := cfg.NetworkACLs("x")
+	if err != nil || len(acls) != 2 {
+		t.Fatalf("%+v, %v", acls, err)
+	}
+	// Config.NetworkACLs and the compiled Decision must agree.
+	pol, err := cfg.Compile(t.Context(), permissions.DefaultRegistry(), testRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec, err := pol.CheckAction(t.Context(), []string{"x"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := dec.NetACLs()
+	if len(got) != len(acls) {
+		t.Fatalf("decision %+v != config %+v", got, acls)
+	}
+	for i := range got {
+		if !slices.Equal(got[i].Domains.Allow, acls[i].Domains.Allow) {
+			t.Errorf("%d: decision %+v != config %+v", i, got[i], acls[i])
+		}
+	}
+}
+
+func TestNetACLConfigErrors(t *testing.T) {
+	for _, tc := range []struct{ name, spec string }{
+		{"negated use", "permissions:\n  p: []\nallow:\n  - name: x\n    match: x\n    permissions: [\"!use('p')\"]\n"},
+		{"cycle", "permissions:\n  p: [\"use('q')\"]\n  q: [\"use('p')\"]\nallow:\n  - name: x\n    match: x\n    permissions: [\"use('p')\"]\n"},
+		{"unknown use", "allow:\n  - name: x\n    match: x\n    permissions: [\"use('nope')\"]\n"},
+		{"empty netacl", "allow:\n  - name: x\n    match: x\n    permissions: [\"netacl()\"]\n"},
+		{"negated netacl", "network:\n  g: {}\nallow:\n  - name: x\n    match: x\n    permissions: [\"!netacl('g')\"]\n"},
+		{"unknown netacl", "allow:\n  - name: x\n    match: x\n    permissions: [\"netacl('g')\"]\n"},
+	} {
+		cfg, err := permissions.ParseYAML([]byte(tc.spec))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if _, err := cfg.NetworkACLs("x"); err == nil {
+			t.Errorf("%s: expected NetworkACLs error", tc.name)
+		}
+	}
+}
+
+func TestAddNetworkAndClone(t *testing.T) {
+	var cfg permissions.Config
+	if cfg.Clone().Network != nil {
+		t.Error("Clone of a nil Network must stay nil")
+	}
+	acl := permissions.NetworkACLConfig{Domains: permissions.DomainACLConfig{Allow: []string{"a.example"}}}
+	cfg.AddNetwork("a", acl)
+	acl.Domains.Allow[0] = "changed"
+	if cfg.Network["a"].Domains.Allow[0] != "a.example" {
+		t.Error("AddNetwork aliased its argument")
 	}
 }

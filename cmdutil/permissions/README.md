@@ -687,10 +687,11 @@ expressions when a name already exists in c.
 ```go
 func (c *Config) NetworkACLs(action string) ([]NetworkACLConfig, error)
 ```
-NetworkACLs returns the NetworkACLConfigs configured for the allow
-action called action (including those inherited via apply_permissions
-and use(...)). If the action has no netacl(...) rules, it returns nil,
-nil (networking is disabled).
+NetworkACLs returns the NetworkACLConfigs configured for the named allow
+action (including those inherited via apply_permissions and use(...));
+an unnamed action cannot be looked up here. If the action has no netacl(...)
+rules, it returns nil, nil (networking is disabled). The ACLs are
+alternatives: use MergeNetworkACLs to combine them into one.
 
 
 ```go
@@ -803,8 +804,9 @@ single-use. Expired does not use the Decision.
 func (d *Decision) NetACLs() []NetworkACLConfig
 ```
 NetACLs returns a copy of the NetworkACLConfigs for the matched action,
-or nil when no netacl(...) rules were configured (meaning networking is
-disabled).
+or nil when no netacl(...) rules were configured (meaning networking
+is disabled). The ACLs are alternatives that are combined as a union;
+see MergeNetworkACLs.
 
 
 ```go
@@ -841,7 +843,7 @@ anonymous actions.
 type DomainACLConfig struct {
 	Allow []string `yaml:"allow,omitempty" json:"allow,omitempty"`
 	Deny  []string `yaml:"deny,omitempty" json:"deny,omitempty"`
-	// AllowAll permits connections when Allow is empty (subject to Deny).
+	// AllowAll permits any domain (subject to Deny).
 	AllowAll bool `yaml:"allow_all,omitempty" json:"allow_all,omitempty"`
 }
 ```
@@ -1067,14 +1069,12 @@ type IPACLConfig struct {
 	// AllowRaw permits literal IP targets when domain allow rules are also
 	// configured and the IP is not explicitly matched by Allow.
 	AllowRaw bool `yaml:"allow_raw,omitempty" json:"allow_raw,omitempty"`
-	// AllowAll permits connections when Allow is empty (subject to Deny and
-	// AllowPrivate).
+	// AllowAll permits any address (subject to Deny and AllowPrivate).
 	AllowAll bool `yaml:"allow_all,omitempty" json:"allow_all,omitempty"`
 }
 ```
 IPACLConfig defines allow and deny lists of IP addresses or CIDR prefixes,
-together with policy flags for private/loopback, literal IP, and default
-allow behavior.
+together with policy flags for private/loopback and literal IP targets.
 
 ### Methods
 
@@ -1227,10 +1227,13 @@ func MergeNetworkACLs(acls ...NetworkACLConfig) NetworkACLConfig
 ```
 MergeNetworkACLs combines multiple NetworkACLConfigs (for example,
 those returned by Config.NetworkACLs or Decision.NetACLs) into a single
-NetworkACLConfig. Slices are combined preserving first-seen order without
-duplicates, and boolean flags are ORed. Because setting AllowAll overrides
-a scoped allowlist, merged Domains.Allow (or IPs.Allow) is cleared whenever
-any input sets Domains.AllowAll (or IPs.AllowAll).
+NetworkACLConfig that permits the union of what the inputs allow, and denies
+the union of what they deny. Slices are combined preserving first-seen
+order without duplicates, and boolean flags are ORed. Because AllowAll
+overrides Allow entries, the merged allow lists of Domains, IPs, Ports
+and URLs are cleared whenever any input sets the corresponding AllowAll.
+This also applies to a single input, so MergeNetworkACLs(x) is x with those
+lists normalized.
 
 
 
@@ -1298,6 +1301,8 @@ environment, and granted/denied Permission instances. Denied decisions
 type PortACLConfig struct {
 	Allow []int `yaml:"allow,omitempty" json:"allow,omitempty"`
 	Deny  []int `yaml:"deny,omitempty" json:"deny,omitempty"`
+	// AllowAll permits any port (subject to Deny).
+	AllowAll bool `yaml:"allow_all,omitempty" json:"allow_all,omitempty"`
 }
 ```
 PortACLConfig defines allow and deny lists of TCP/UDP destination ports.
@@ -1461,10 +1466,15 @@ type URLACLConfig struct {
 	DenyPrefixes  []string `yaml:"deny_prefixes,omitempty" json:"deny_prefixes,omitempty"`
 	AllowRegexps  []string `yaml:"allow_regexps,omitempty" json:"allow_regexps,omitempty"`
 	DenyRegexps   []string `yaml:"deny_regexps,omitempty" json:"deny_regexps,omitempty"`
+	// AllowAll permits any URL (subject to the deny rules).
+	AllowAll bool `yaml:"allow_all,omitempty" json:"allow_all,omitempty"`
 }
 ```
 URLACLConfig defines allow and deny lists of URL prefixes and regular
-expressions.
+expressions. A URL is allowed if it matches any allow prefix or regexp.
+Prefixes must be absolute URLs with a host and either a path or
+a trailing slash, so that "https://example.com/" cannot match
+"https://example.com.evil.net/".
 
 ### Methods
 
@@ -1477,7 +1487,8 @@ Clone returns a deep copy of c.
 ```go
 func (c URLACLConfig) Validate() error
 ```
-Validate checks that every prefix is non-empty and every regexp compiles.
+Validate checks that every prefix is a well-formed absolute URL prefix and
+every regexp compiles.
 
 
 
@@ -1534,7 +1545,7 @@ allow:
 |-------|------|-------------|
 | `permissions` | map of name to list of expressions | Named permission sets, referenced with `use(...)`. Optional. |
 | `apply_permissions` | map of name to list of action names | Applies the named permission set to the listed `allow` actions, or to every `allow` action if the list contains `all`. Optional. |
-| `network` | map of name to network ACL | Named `NetworkACLConfig` groups (domain, IP, and URL ACLs), referenced with `netacl(...)`. When an action has no `netacl(...)`, networking is disabled. Optional. |
+| `network` | map of name to network ACL | Named `NetworkACLConfig` groups (domain, IP, port, and URL ACLs), referenced with `netacl(...)`. Deny entries always win; a target is otherwise permitted if it matches an allow entry or the group sets `allow_all`. Several groups on one action combine as a union. When an action has no `netacl(...)`, networking is disabled. Optional. |
 | `deny` | list of actions | Commands that are always denied. They have only a `name` and `match`; a `permissions` field is a parse error. |
 | `allow` | list of actions | Commands that are allowed, and what each may do. |
 

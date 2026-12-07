@@ -162,7 +162,8 @@ func (d *Decision) Deny() []Permission {
 
 // NetACLs returns a copy of the NetworkACLConfigs for the matched action, or
 // nil when no netacl(...) rules were configured (meaning networking is
-// disabled).
+// disabled). The ACLs are alternatives that are combined as a union; see
+// MergeNetworkACLs.
 func (d *Decision) NetACLs() []NetworkACLConfig {
 	if !d.take(useNetACLs) || len(d.netACLs) == 0 {
 		return nil
