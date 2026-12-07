@@ -113,7 +113,7 @@ func essentialFunc(name string) (EssentialFunc, bool) {
 // and deny aliases for action) or environment function handled directly by
 // Config.Compile that cannot be registered or overridden via a Registry.
 func isReserved(name string) bool {
-	return name == "use" || name == "allow" || name == "deny" || isEnvFunc(name)
+	return name == "use" || name == "allow" || name == "deny" || name == FuncNetACL || isEnvFunc(name)
 }
 
 // EssentialGroups returns the groups of EssentialFuncs, in the order they

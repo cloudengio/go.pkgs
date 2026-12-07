@@ -41,9 +41,10 @@ func (*noCopy) Lock()   {}
 func (*noCopy) Unlock() {}
 
 type permissionSet struct {
-	deny   []Permission
-	allow  []Permission
-	envOps []envOp
+	deny    []Permission
+	allow   []Permission
+	envOps  []envOp
+	netACLs []NetworkACLConfig
 }
 
 // Bits recording which of the state-bearing methods of a Decision have been
@@ -53,6 +54,7 @@ const (
 	useEnv
 	useAllow
 	useDeny
+	useNetACLs
 )
 
 // Decision describes the outcome of Policy.CheckAction. It is opaque and
@@ -76,6 +78,7 @@ type Decision struct {
 	reason  string
 	allow   []Permission
 	deny    []Permission
+	netACLs []NetworkACLConfig
 }
 
 // take reports whether d may still be used and, if so, marks method m as used.
@@ -155,6 +158,28 @@ func (d *Decision) Deny() []Permission {
 		return nil
 	}
 	return slices.Clone(d.deny)
+}
+
+// NetACLs returns a copy of the NetworkACLConfigs for the matched action, or
+// nil when no netacl(...) rules were configured (meaning networking is
+// disabled). The ACLs are alternatives that are combined as a union; see
+// MergeNetworkACLs.
+func (d *Decision) NetACLs() []NetworkACLConfig {
+	if !d.take(useNetACLs) || len(d.netACLs) == 0 {
+		return nil
+	}
+	return cloneNetworkACLs(d.netACLs)
+}
+
+func cloneNetworkACLs(acls []NetworkACLConfig) []NetworkACLConfig {
+	if len(acls) == 0 {
+		return nil
+	}
+	out := make([]NetworkACLConfig, len(acls))
+	for i, a := range acls {
+		out[i] = a.Clone()
+	}
+	return out
 }
 
 const reasonKillSwitch = "permissions disabled by kill switch"
@@ -269,6 +294,11 @@ func (c *Config) Compile(ctx context.Context, regs ...*Registry) (*Policy, error
 	}
 	if err := VerifyEssentialFuncs(regs...); err != nil {
 		return nil, err
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.Network)) {
+		if err := c.Network[name].Validate(); err != nil {
+			return nil, fmt.Errorf("network %q: %w", name, err)
+		}
 	}
 	comp := &compiler{
 		cfg:      c,
@@ -422,6 +452,14 @@ func (comp *compiler) compileList(ctx context.Context, exprs []string) (*permiss
 			}
 			continue
 		}
+		if expr.name == FuncNetACL {
+			acls, err := comp.cfg.resolveNetACLCall(expr, raw)
+			if err != nil {
+				return nil, err
+			}
+			ps.netACLs = append(ps.netACLs, acls...)
+			continue
+		}
 		if isEnvFunc(expr.name) {
 			op, err := compileEnvOp(ctx, expr, raw)
 			if err != nil {
@@ -459,6 +497,7 @@ func (comp *compiler) compileUse(ctx context.Context, ps *permissionSet, expr pa
 		ps.deny = append(ps.deny, sub.deny...)
 		ps.allow = append(ps.allow, sub.allow...)
 		ps.envOps = append(ps.envOps, sub.envOps...)
+		ps.netACLs = append(ps.netACLs, sub.netACLs...)
 	}
 	return nil
 }
@@ -580,6 +619,7 @@ func (p *Policy) CheckAction(ctx context.Context, argv, environ []string) (*Deci
 			env:     applyEnvOps(act.perms.envOps, environ),
 			allow:   slices.Clone(act.perms.allow),
 			deny:    slices.Clone(act.perms.deny),
+			netACLs: cloneNetworkACLs(act.perms.netACLs),
 		}, nil
 	}
 	return newDeniedDecision("", "no matching allow action"), nil
@@ -591,7 +631,7 @@ func newDeniedDecision(action, reason string) *Decision {
 		action:  action,
 		reason:  reason,
 	}
-	dec.used.Store(useArgv | useEnv | useAllow | useDeny)
+	dec.used.Store(useArgv | useEnv | useAllow | useDeny | useNetACLs)
 	return dec
 }
 
