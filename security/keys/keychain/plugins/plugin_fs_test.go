@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"cloudeng.io/file/localfs"
 	"cloudeng.io/security/keys/keychain/plugins"
 )
 
@@ -156,4 +157,25 @@ func TestFSErrorMessages(t *testing.T) {
 			t.Errorf("expected 'failed to run plugin' in error: %q", msg)
 		}
 	})
+}
+
+func TestFSWithDirectFS(t *testing.T) {
+	ctx := context.Background()
+	target := filepath.Join(t.TempDir(), "direct-item")
+	lfs := localfs.New()
+
+	gotFS := plugins.NewFSWithOptions(plugins.WithPluginPath("/nonexistent/plugin"), plugins.WithDirectFS(lfs), plugins.WithWritable(true))
+	if gotFS != lfs {
+		t.Fatalf("expected NewFSWithOptions to return direct FS directly, got %T", gotFS)
+	}
+	if err := gotFS.WriteFileCtx(ctx, target, []byte("secret"), 0600); err != nil {
+		t.Fatalf("WriteFileCtx with direct FS failed: %v", err)
+	}
+	got, err := gotFS.ReadFileCtx(ctx, target)
+	if err != nil {
+		t.Fatalf("ReadFileCtx with direct FS failed: %v", err)
+	}
+	if string(got) != "secret" {
+		t.Fatalf("got %q, want %q", string(got), "secret")
+	}
 }
