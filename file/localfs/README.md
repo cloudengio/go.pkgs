@@ -136,6 +136,20 @@ type Option func(o *options)
 ### Functions
 
 ```go
+func WithFileLocking() Option
+```
+WithFileLocking makes ReadFile, ReadFileCtx, WriteFile, WriteFileCtx,
+Get and Put hold an advisory lock on the file for the duration of the call,
+so that a write excludes all other locked readers and writers, and reads
+exclude writers but not each other. The lock is taken with the same
+mechanism as cloudeng.io/os/lockedfile and so also excludes other processes
+that use it. Writes truncate the file only once the lock is held. The Ctx
+variants stop waiting for a lock, and return the context's error, when
+the context is done. Open, OpenCtx, Delete and DeleteAll are not locked;
+locking is advisory, so clients that do not lock are not excluded.
+
+
+```go
 func WithPrefetch(minEntries int) Option
 ```
 WithPrefetch configures scanners to read the remainder of a directory in the
@@ -331,7 +345,7 @@ func (f *T) EnsurePrefix(_ context.Context, path string, perm fs.FileMode) error
 
 
 ```go
-func (f *T) Get(_ context.Context, path string) ([]byte, error)
+func (f *T) Get(ctx context.Context, path string) ([]byte, error)
 ```
 
 
@@ -371,7 +385,7 @@ func (f *T) OpenCtx(_ context.Context, name string) (fs.File, error)
 
 
 ```go
-func (f *T) Put(_ context.Context, path string, perm fs.FileMode, data []byte) error
+func (f *T) Put(ctx context.Context, path string, perm fs.FileMode, data []byte) error
 ```
 
 
@@ -381,7 +395,7 @@ func (f *T) ReadFile(name string) ([]byte, error)
 
 
 ```go
-func (f *T) ReadFileCtx(_ context.Context, name string) ([]byte, error)
+func (f *T) ReadFileCtx(ctx context.Context, name string) ([]byte, error)
 ```
 
 
@@ -411,7 +425,7 @@ func (f *T) WriteFile(name string, data []byte, perm fs.FileMode) error
 
 
 ```go
-func (f *T) WriteFileCtx(_ context.Context, name string, data []byte, perm fs.FileMode) error
+func (f *T) WriteFileCtx(ctx context.Context, name string, data []byte, perm fs.FileMode) error
 ```
 
 
