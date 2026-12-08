@@ -2,8 +2,6 @@ cloudeng.io/debug v0.0.0-20260527194618-4cb6d4558850 h1:gUar3YNqSdi+uvszdB44uBuu
 cloudeng.io/debug v0.0.0-20260527194618-4cb6d4558850/go.mod h1:MECwal0eFhXI3wixLVjNGnXohW4qGQRg+J68yQWmi9k=
 cloudeng.io/os v0.0.0-20261207162947-d9f98b2bf7c9 h1:Ma4HF1HinuhnBvgjOJkX/GIRLSEqnND4eIiF8ZkEhJY=
 cloudeng.io/os v0.0.0-20261207162947-d9f98b2bf7c9/go.mod h1:ScIb5OJPF3t9UifZ9SOVX5xvpRIy0fg/p+W3TS/C0a4=
-cloudeng.io/types v0.0.0-20261202200107-dcb220c723da h1:D1HEdUGmYTUZe5T2CtlJpez7HOf01ZCdJyUtnqHi6tA=
-cloudeng.io/types v0.0.0-20261202200107-dcb220c723da/go.mod h1:PWKCmFQwXGQKSeH6AlXwHfxUK227rTJs4FZKkMEACKE=
 cloudeng.io/types v0.0.0-20261207162947-d9f98b2bf7c9 h1:mac+d3ITFXuZZO3dCvo234MFL4j7EeY3UQXQCgwDMmQ=
 cloudeng.io/types v0.0.0-20261207162947-d9f98b2bf7c9/go.mod h1:PWKCmFQwXGQKSeH6AlXwHfxUK227rTJs4FZKkMEACKE=
 cloudeng.io/windows v0.0.0-20251203211350-c30caae1cc5e h1:88FLgbskFkcsZSgh3jncYqYBg1J2eLHGzmdp74APrCQ=
