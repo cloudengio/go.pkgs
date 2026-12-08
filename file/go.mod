@@ -7,7 +7,7 @@ require (
 	cloudeng.io/cmdutil v0.0.0-20260527194618-4cb6d4558850
 	cloudeng.io/errors v0.0.14-0.20260312171538-61fcde6ce278
 	cloudeng.io/logging v0.0.0-20261123235553-076c9b54dc11
-	cloudeng.io/os v0.0.0-20261111225710-e0ef01d9df9b
+	cloudeng.io/os v0.0.0-20261207162947-d9f98b2bf7c9
 	cloudeng.io/path v0.0.10-0.20260312171538-61fcde6ce278
 	cloudeng.io/sync v0.0.12-0.20260804222138-e9281ed260ba
 	cloudeng.io/sys v0.0.0-20261123235553-076c9b54dc11
