@@ -11,6 +11,8 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+
+	"cloudeng.io/file"
 )
 
 // FS implements a plugin-based file system for keychain
@@ -21,6 +23,7 @@ type FS struct {
 	args           []string
 	logger         *slog.Logger
 	writable       bool
+	direct         file.ReadWriteFileFS
 }
 
 // ErrReadOnly is returned when attempting to write to a read-only FS.
@@ -51,22 +54,48 @@ func WithArgs(args ...string) Option {
 	}
 }
 
-// WithLogger sets the logger used by the FS.
-func WithLogger(logger *slog.Logger) Option {
+// WithPluginPath sets the path to the plugin binary.
+func WithPluginPath(pluginPath string) Option {
 	return func(f *FS) {
-		if logger != nil {
-			f.logger = logger.With("plugin", f.binary)
-		}
+		f.binary = pluginPath
 	}
 }
 
-// NewFSWithOptions creates a new FS instance for pluginPath configured by opts.
-func NewFSWithOptions(pluginPath string, opts ...Option) *FS {
-	f := &FS{binary: pluginPath}
+// WithLogger sets the logger used by the FS.
+func WithLogger(logger *slog.Logger) Option {
+	return func(f *FS) {
+		f.logger = logger
+	}
+}
+
+// WithDirectFS sets a direct file.ReadWriteFileFS to use instead of invoking
+// an out-of-process plugin binary.
+func WithDirectFS(direct file.ReadWriteFileFS) Option {
+	return func(f *FS) {
+		f.direct = direct
+	}
+}
+
+// NewFSWithOptions creates a new file.ReadWriteFileFS configured by opts.
+// If WithDirectFS was provided with a non-nil FS, it is returned directly,
+// bypassing the plugin.
+func NewFSWithOptions(opts ...Option) file.ReadWriteFileFS {
+	f := newFSWithOptions(opts...)
+	if f.direct != nil {
+		return f.direct
+	}
+	return f
+}
+
+func newFSWithOptions(opts ...Option) *FS {
+	f := &FS{}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(f)
 		}
+	}
+	if f.logger != nil && f.binary != "" {
+		f.logger = f.logger.With("plugin", f.binary)
 	}
 	return f
 }
@@ -75,7 +104,8 @@ func NewFSWithOptions(pluginPath string, opts ...Option) *FS {
 // plugin-specific data, and plugin arguments. The plugin-specific data is passed
 // to the plugin in the request.
 func NewFS(pluginPath string, writable bool, pluginSpecific any, args ...string) *FS {
-	return NewFSWithOptions(pluginPath,
+	return newFSWithOptions(
+		WithPluginPath(pluginPath),
 		WithWritable(writable),
 		WithPluginSpecific(pluginSpecific),
 		WithArgs(args...),
