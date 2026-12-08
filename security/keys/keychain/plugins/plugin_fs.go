@@ -26,16 +26,60 @@ type FS struct {
 // ErrReadOnly is returned when attempting to write to a read-only FS.
 var ErrReadOnly = errors.New("read-only FS")
 
+// Option configures an FS created by NewFSWithOptions.
+type Option func(*FS)
+
+// WithWritable sets whether the FS allows writes.
+func WithWritable(writable bool) Option {
+	return func(f *FS) {
+		f.writable = writable
+	}
+}
+
+// WithPluginSpecific sets the plugin-specific configuration passed to the
+// plugin in each request.
+func WithPluginSpecific(pluginSpecific any) Option {
+	return func(f *FS) {
+		f.pluginSpecific = pluginSpecific
+	}
+}
+
+// WithArgs appends command-line arguments passed when invoking the plugin binary.
+func WithArgs(args ...string) Option {
+	return func(f *FS) {
+		f.args = append(f.args, args...)
+	}
+}
+
+// WithLogger sets the logger used by the FS.
+func WithLogger(logger *slog.Logger) Option {
+	return func(f *FS) {
+		if logger != nil {
+			f.logger = logger.With("plugin", f.binary)
+		}
+	}
+}
+
+// NewFSWithOptions creates a new FS instance for pluginPath configured by opts.
+func NewFSWithOptions(pluginPath string, opts ...Option) *FS {
+	f := &FS{binary: pluginPath}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(f)
+		}
+	}
+	return f
+}
+
 // NewFS creates a new FS instance with the specified plugin path, writable flag,
 // plugin-specific data, and plugin arguments. The plugin-specific data is passed
 // to the plugin in the request.
 func NewFS(pluginPath string, writable bool, pluginSpecific any, args ...string) *FS {
-	return &FS{
-		pluginSpecific: pluginSpecific,
-		binary:         pluginPath,
-		args:           args,
-		writable:       writable,
-	}
+	return NewFSWithOptions(pluginPath,
+		WithWritable(writable),
+		WithPluginSpecific(pluginSpecific),
+		WithArgs(args...),
+	)
 }
 
 func (f *FS) PluginPath() string {
