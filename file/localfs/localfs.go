@@ -28,20 +28,37 @@ type options struct {
 	scannerOpenWait time.Duration
 	scannerPrefetch int
 	fileLocking     bool
+	deleteLocking   bool
 }
 
 // WithFileLocking makes ReadFile, ReadFileCtx, WriteFile, WriteFileCtx, Get
-// and Put hold an advisory lock on the file for the duration of the call, so
+// and Put (the ObjectFS reads and writes) hold an advisory lock on the file for the duration of the call, so
 // that a write excludes all other locked readers and writers, and reads
 // exclude writers but not each other. The lock is taken with the same
 // mechanism as cloudeng.io/os/lockedfile and so also excludes other
 // processes that use it. Writes truncate the file only once the lock is held.
 // The Ctx variants stop waiting for a lock, and return the context's error,
-// when the context is done. Open, OpenCtx, Delete and DeleteAll are not
-// locked; locking is advisory, so clients that do not lock are not excluded.
+// when the context is done. Open and OpenCtx are not locked, and Delete and
+// DeleteAll are locked only with WithDeleteLocking. Locking is advisory, so
+// clients that do not lock are not excluded.
 func WithFileLocking() Option {
 	return func(o *options) {
 		o.fileLocking = true
+	}
+}
+
+// WithDeleteLocking makes Delete wait for exclusive access to a regular file
+// before removing it, and DeleteAll do so for every regular file below the
+// path. Directories, symbolic links and files that cannot be opened for
+// writing (and so cannot be locked) are removed without locking. A client
+// that was already waiting for the lock of a file when it is removed
+// proceeds to operate on the removed file. As with WithFileLocking, the lock
+// is held only on Unix systems while the file is removed, and is released
+// just before on Windows, which cannot remove an open file. The Ctx
+// variants stop waiting when the context is done.
+func WithDeleteLocking() Option {
+	return func(o *options) {
+		o.deleteLocking = true
 	}
 }
 
@@ -162,12 +179,12 @@ func (f *T) Get(ctx context.Context, path string) ([]byte, error) {
 	return f.readFile(ctx, path)
 }
 
-func (f *T) Delete(_ context.Context, path string) error {
-	return os.Remove(path)
+func (f *T) Delete(ctx context.Context, path string) error {
+	return f.remove(ctx, path)
 }
 
-func (f *T) DeleteAll(_ context.Context, path string) error {
-	return os.RemoveAll(path)
+func (f *T) DeleteAll(ctx context.Context, path string) error {
+	return f.removeAll(ctx, path)
 }
 
 func (f *T) EnsurePrefix(_ context.Context, path string, perm fs.FileMode) error {

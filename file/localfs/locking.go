@@ -6,9 +6,12 @@ package localfs
 
 import (
 	"context"
+	"errors"
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
+	"runtime"
 	"time"
 
 	"cloudeng.io/os/lockedfile"
@@ -73,4 +76,56 @@ func lockFile(ctx context.Context, name string, flag int, perm fs.FileMode) (*lo
 		}
 		delay = min(delay*2, maxLockPoll)
 	}
+}
+
+func (f *T) remove(ctx context.Context, name string) error {
+	if !f.opts.deleteLocking {
+		return os.Remove(name)
+	}
+	if info, err := os.Lstat(name); err != nil || !info.Mode().IsRegular() {
+		return os.Remove(name)
+	}
+	lf, err := lockFile(ctx, name, os.O_RDWR, 0)
+	if errors.Is(err, fs.ErrPermission) {
+		return os.Remove(name) // not writable, so it cannot be locked.
+	}
+	if err != nil {
+		return err
+	}
+	if runtime.GOOS == "windows" {
+		if err := lf.Close(); err != nil {
+			return err
+		}
+		return os.Remove(name)
+	}
+	err = os.Remove(name)
+	if cerr := lf.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+func (f *T) removeAll(ctx context.Context, path string) error {
+	if !f.opts.deleteLocking {
+		return os.RemoveAll(path)
+	}
+	err := filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		if err := f.remove(ctx, p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return os.RemoveAll(path)
 }
