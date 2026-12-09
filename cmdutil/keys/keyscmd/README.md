@@ -37,7 +37,7 @@ func ContextWithReadOnlyKeychainFS(ctx context.Context, fs file.ReadFileFS) cont
 ```
 ContextWithReadOnlyKeychainFS returns a new context carrying the provided
 read-only keychain filesystem. Platform or provider specific packages (e.g.
-cloudeng.io/macos/cmdutils, cloudeng.io/aws/cmdutils) store their keychain
+cloudeng.io/macos/cmdutil, cloudeng.io/aws/cmdutil) store their keychain
 filesystems using this function so that commands can retrieve them without
 depending on the specific backend.
 
