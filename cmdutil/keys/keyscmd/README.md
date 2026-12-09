@@ -24,6 +24,30 @@ ErrUpdateNotAllowed = errors.New("update not allowed")
 
 
 ## Functions
+### Func ContextWithKeychainFS
+```go
+func ContextWithKeychainFS(ctx context.Context, ro file.ReadFileFS, rw file.ReadWriteFileFS) context.Context
+```
+ContextWithKeychainFS is a convenience function that stores ro and rw as the
+read-only and read/write keychain filesystems respectively.
+
+### Func ContextWithReadOnlyKeychainFS
+```go
+func ContextWithReadOnlyKeychainFS(ctx context.Context, fs file.ReadFileFS) context.Context
+```
+ContextWithReadOnlyKeychainFS returns a new context carrying the provided
+read-only keychain filesystem. Platform or provider specific packages (e.g.
+cloudeng.io/macos/cmdutils, cloudeng.io/aws/cmdutils) store their keychain
+filesystems using this function so that commands can retrieve them without
+depending on the specific backend.
+
+### Func ContextWithReadWriteKeychainFS
+```go
+func ContextWithReadWriteKeychainFS(ctx context.Context, fs file.ReadWriteFileFS) context.Context
+```
+ContextWithReadWriteKeychainFS returns a new context carrying the provided
+read/write keychain filesystem.
+
 ### Func CopyContents
 ```go
 func CopyContents(ctx context.Context, srcFS file.ReadFileFS, src string, dstFS file.WriteFileFS, dst string, perm fs.FileMode) error
@@ -61,6 +85,21 @@ NewKeyInfoExtension creates a new subcmd.Extension for key info management
 commands, name specifies the name of the command tree and also the name of
 the template variable used to include it in the parent command tree.
 
+### Func NewKeychain
+```go
+func NewKeychain(ctx context.Context, key string, args ...any) (file.ReadWriteFileFS, error)
+```
+NewKeychain creates a keychain instance for key using the built-in keychain
+registry, returning an error wrapping registry.ErrUnknownKey if key is not
+registered.
+
+### Func NewKeychainFromRegistry
+```go
+func NewKeychainFromRegistry(ctx context.Context, reg *KeychainRegistry, key string, args ...any) (file.ReadWriteFileFS, error)
+```
+NewKeychainFromRegistry creates a keychain instance for key using reg,
+returning an error wrapping registry.ErrUnknownKey if key is not registered.
+
 ### Func ReadFSWithStdin
 ```go
 func ReadFSWithStdin(fs file.ReadFileFS, name string) file.ReadFileFS
@@ -95,12 +134,33 @@ func ReadKeyInfoFromLocalYAML(ctx context.Context, filename string) (keys.Info, 
 ReadKeyInfoFromLocalYAML reads key information from a local YAML file or
 stdin and returns the resulting keys.Info.
 
+### Func ReadOnlyKeychainFSFromContext
+```go
+func ReadOnlyKeychainFSFromContext(ctx context.Context) (file.ReadFileFS, bool)
+```
+ReadOnlyKeychainFSFromContext returns the read-only keychain filesystem
+stored in ctx, if any.
+
 ### Func ReadWriteFSWithStdout
 ```go
 func ReadWriteFSWithStdout(fs file.ReadWriteFileFS, name string) file.ReadWriteFileFS
 ```
 ReadWriterFSWithStdout returns a file.ReadWriteFileFS that reads from fs and
 writes to stdout if the name is "-" or empty.
+
+### Func ReadWriteKeychainFSFromContext
+```go
+func ReadWriteKeychainFSFromContext(ctx context.Context) (file.ReadWriteFileFS, bool)
+```
+ReadWriteKeychainFSFromContext returns the read/write keychain filesystem
+stored in ctx, if any.
+
+### Func RegisterKeychain
+```go
+func RegisterKeychain(key string, factory KeychainFactory)
+```
+RegisterKeychain registers a keychain factory under key in the built-in
+keychain registry.
 
 ### Func SafeWriteKeyInfoJSON
 ```go
@@ -229,6 +289,32 @@ SetKeys adds or updates keys in the specified item in the file system.
 If update is false, it will return an error if any of the keys already exist
 in the item. If update is true, it will overwrite existing keys with the
 same user and ID.
+
+
+
+
+### Type KeychainFactory
+```go
+type KeychainFactory = registry.New[file.ReadWriteFileFS]
+```
+KeychainFactory constructs a keychain instance (as file.ReadWriteFileFS)
+from optional configuration or flag arguments passed via args.
+
+
+### Type KeychainRegistry
+```go
+type KeychainRegistry = registry.T[file.ReadWriteFileFS]
+```
+KeychainRegistry is a registry of factories that create keychain instances
+(as file.ReadWriteFileFS) keyed by backend name (e.g. "macos", "linux",
+"file").
+
+### Functions
+
+```go
+func DefaultKeychainRegistry() *KeychainRegistry
+```
+DefaultKeychainRegistry returns a clone of the built-in keychain registry.
 
 
 
