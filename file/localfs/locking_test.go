@@ -42,7 +42,7 @@ func TestFileLockingExcludesWriter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { held.Close() }()
+	defer func() { _ = held.Close() }()
 
 	ctx, cancel := timedOut(t.Context(), 100*time.Millisecond)
 	defer cancel()
@@ -74,7 +74,11 @@ func TestFileLockingSharedReaders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer held.Close()
+	defer func() {
+		if err := held.Close(); err != nil {
+			t.Errorf("close held: %v", err)
+		}
+	}()
 
 	ctx, cancel := timedOut(t.Context(), 2*time.Second)
 	defer cancel()
@@ -98,7 +102,7 @@ func releaseSoon(t *testing.T, name string) {
 	}
 	go func() {
 		time.Sleep(100 * time.Millisecond)
-		held.Close()
+		_ = held.Close()
 	}()
 }
 
@@ -226,7 +230,9 @@ func TestDeleteLocking(t *testing.T) {
 		if _, err := os.Stat(name); err != nil {
 			t.Errorf("file removed while locked: %v", err)
 		}
-		held.Close()
+		if err := held.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	releaseSoon(t, name)
@@ -292,7 +298,9 @@ func TestDeleteAllLocking(t *testing.T) {
 	if _, err := os.Stat(names[1]); err != nil {
 		t.Errorf("locked file removed: %v", err)
 	}
-	held.Close()
+	if err := held.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := fs.DeleteAll(t.Context(), root); err != nil {
 		t.Fatal(err)
@@ -319,7 +327,11 @@ func TestDeleteLockingDisabledByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer held.Close()
+	defer func() {
+		if err := held.Close(); err != nil {
+			t.Errorf("close held: %v", err)
+		}
+	}()
 	if err := fs.Delete(t.Context(), name); err != nil {
 		t.Fatal(err)
 	}
