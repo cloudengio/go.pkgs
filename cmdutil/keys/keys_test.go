@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"reflect"
 	"strings"
 	"sync"
@@ -1514,6 +1515,23 @@ func TestTokenFormat(t *testing.T) {
 				strings.Contains(out, "115 51 99") {
 				t.Errorf("%s: %T: leaked value: %s", format, v, out)
 			}
+		}
+	}
+}
+
+func TestTokenLogValue(t *testing.T) {
+	tok := keys.NewToken("user", "idval", []byte("s3cret"))
+	defer tok.Clear()
+	info := keys.NewInfo("user", "idval", []byte("s3cret"))
+	for name, mk := range map[string]func(*bytes.Buffer) slog.Handler{
+		"text": func(b *bytes.Buffer) slog.Handler { return slog.NewTextHandler(b, nil) },
+		"json": func(b *bytes.Buffer) slog.Handler { return slog.NewJSONHandler(b, nil) },
+	} {
+		var buf bytes.Buffer
+		slog.New(mk(&buf)).Info("msg", "token", tok, "info", info, "group", slog.GroupValue(slog.Any("t", tok)))
+		out := buf.String()
+		if strings.Contains(out, "s3cret") || !strings.Contains(out, "idval[user]") {
+			t.Errorf("%s: unexpected log output: %s", name, out)
 		}
 	}
 }
