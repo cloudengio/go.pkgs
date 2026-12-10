@@ -365,6 +365,13 @@ func (k Info) KeySpec() KeySpec
 
 
 ```go
+func (k Info) LogValue() slog.Value
+```
+LogValue implements slog.LogValuer to log the redacted representation of k.
+Without it, slog's JSON handler would log the token via MarshalJSON.
+
+
+```go
 func (k Info) MarshalJSON() ([]byte, error)
 ```
 
@@ -568,6 +575,12 @@ func (t Token) LastN(keep int) string
 LastN returns a string representation of the token value with all but the
 last N characters redacted, N is capped at DefaultRedactionLimit. If the
 token value is shorter than N characters then the entire value is redacted.
+
+
+```go
+func (t Token) LogValue() slog.Value
+```
+LogValue implements slog.LogValuer to log the redacted representation of t.
 
 
 ```go

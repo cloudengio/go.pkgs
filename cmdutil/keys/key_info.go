@@ -8,6 +8,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -76,6 +77,12 @@ func (t Token) String() string {
 // ignored.
 func (t Token) Format(f fmt.State, _ rune) {
 	formatRedacted(f, t.String())
+}
+
+// LogValue implements slog.LogValuer to log the redacted representation
+// of t.
+func (t Token) LogValue() slog.Value {
+	return slog.StringValue(t.String())
 }
 
 const DefaultRedactionLimit = 6
@@ -175,6 +182,12 @@ func (k Info) String() string {
 // ignored.
 func (k Info) Format(f fmt.State, _ rune) {
 	formatRedacted(f, k.String())
+}
+
+// LogValue implements slog.LogValuer to log the redacted representation
+// of k. Without it, slog's JSON handler would log the token via MarshalJSON.
+func (k Info) LogValue() slog.Value {
+	return slog.StringValue(k.String())
 }
 
 func (k Info) Token() Token {
