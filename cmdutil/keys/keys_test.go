@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io/fs"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1488,4 +1489,31 @@ func TestCloneNoToken(t *testing.T) {
 	t.Run("ExtraFromJSON", testCloneNoTokenJSON)
 	t.Run("StoreIntegration", testCloneNoTokenStore)
 	t.Run("MutationIndependence", testCloneNoTokenMutation)
+}
+
+func TestTokenFormat(t *testing.T) {
+	tok := keys.NewToken("user", "idval", []byte("s3cret"))
+	defer tok.Clear()
+	info := keys.NewInfo("user", "idval", []byte("s3cret"))
+	holder := struct {
+		Name  string
+		Value keys.Token
+		Info  keys.Info
+	}{"abc", tok, info}
+	const want = "idval[user]:****"
+	if got := fmt.Sprintf("%v", tok); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got, want := fmt.Sprintf("%#v", info), "idval[user]"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	for _, format := range []string{"%s", "%v", "%+v", "%#v", "%x", "%X", "%q", "%d"} {
+		for _, v := range []any{tok, &tok, info, &info, holder, &holder} {
+			out := fmt.Sprintf(format, v)
+			if strings.Contains(out, "s3cret") || strings.Contains(strings.ToLower(out), "733363726574") ||
+				strings.Contains(out, "115 51 99") {
+				t.Errorf("%s: %T: leaked value: %s", format, v, out)
+			}
+		}
+	}
 }

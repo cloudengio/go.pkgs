@@ -346,6 +346,14 @@ token.
 
 
 ```go
+func (k Info) Format(f fmt.State, _ rune)
+```
+Format implements fmt.Formatter so that all verbs, including %s, %x, %v,
+%+v and %#v, print the redacted representation of k. Width and flags are
+ignored.
+
+
+```go
 func (k Info) GetExtra() any
 ```
 GetExtra returns the extra information for the key.
@@ -547,6 +555,14 @@ token value is shorter than N characters then the entire value is redacted.
 
 
 ```go
+func (t Token) Format(f fmt.State, _ rune)
+```
+Format implements fmt.Formatter so that all verbs, including %s, %x, %v,
+%+v and %#v, print the redacted representation of t. Width and flags are
+ignored.
+
+
+```go
 func (t Token) LastN(keep int) string
 ```
 LastN returns a string representation of the token value with all but the
@@ -563,6 +579,83 @@ func (t Token) String() string
 func (t Token) Value() []byte
 ```
 Value returns the value of the token.
+
+
+
+
+### Type TokenBytes
+```go
+type TokenBytes []byte
+```
+TokenBytes is a secret value, such as a password, client secret or API
+token, held as a byte slice so that it can be zeroed by calling Clear once
+it is no longer needed, typically using a defer statement. Unlike Token it
+carries no identifying information and is intended for use as a field in
+configuration or credential types that are unmarshaled from JSON or YAML.
+
+The fmt and log/slog representations of a TokenBytes are redacted;
+use the slice itself to access the secret. TokenBytes is marshaled to and
+unmarshaled from JSON and YAML as a string.
+
+### Functions
+
+```go
+func NewTokenBytes(value []byte) TokenBytes
+```
+NewTokenBytes returns a TokenBytes holding a copy of value and zeroes value.
+
+
+
+### Methods
+
+```go
+func (t TokenBytes) Clear()
+```
+Clear zeros the token value.
+
+
+```go
+func (t TokenBytes) Format(f fmt.State, _ rune)
+```
+Format implements fmt.Formatter so that all verbs, including %s, %x, %v and
+%#v, print the redacted representation of t. Width and flags are ignored.
+
+
+```go
+func (t TokenBytes) LogValue() slog.Value
+```
+LogValue implements slog.LogValuer to log the redacted representation of t.
+
+
+```go
+func (t TokenBytes) MarshalJSON() ([]byte, error)
+```
+MarshalJSON encodes t as a JSON string.
+
+
+```go
+func (t TokenBytes) MarshalYAML() (any, error)
+```
+MarshalYAML encodes t as a YAML string.
+
+
+```go
+func (t TokenBytes) String() string
+```
+String returns a redacted representation of t: the empty string if t is
+empty, "****" otherwise.
+
+
+```go
+func (t *TokenBytes) UnmarshalJSON(data []byte) error
+```
+UnmarshalJSON decodes a JSON string, or null, into t.
+
+
+```go
+func (t *TokenBytes) UnmarshalYAML(node *yaml.Node) error
+```
+UnmarshalYAML decodes a YAML scalar into t.
 
 
 
