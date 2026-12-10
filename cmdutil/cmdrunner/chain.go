@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"sync"
 	"time"
 
@@ -28,6 +29,8 @@ type options struct {
 	output   io.Writer
 	stdout   io.Writer
 	stderr   io.Writer
+
+	concurrency int
 }
 
 // Option configures a Chain.
@@ -85,8 +88,16 @@ func WithStderr(w io.Writer) Option {
 	return func(o *options) { o.stderr = w }
 }
 
+// WithConcurrency sets the maximum number of directories that ForEachDir
+// processes at once; the default is runtime.GOMAXPROCS(0).
+func WithConcurrency(n int) Option {
+	return func(o *options) { o.concurrency = n }
+}
+
 // Chain executes a sequence of commands and custom steps in a monadic style,
 // short-circuiting on the first error while recording all executed Results.
+// A Chain is not safe for concurrent use; ForEachDir gives each directory its
+// own Chain.
 type Chain struct {
 	opts    options
 	results Results
@@ -168,7 +179,8 @@ func (c *Chain) resolveSpec(ctx context.Context, spec Spec) (Spec, error) {
 
 	if c.opts.expander != nil {
 		if spec.Shell {
-			expanded, err := c.opts.expander.Expand(spec.Name)
+			// Leave $ variables in scripts to the shell.
+			expanded, err := c.opts.expander.ExpandTemplate(spec.Name)
 			if err != nil {
 				return spec, err
 			}
@@ -232,14 +244,11 @@ func (c *Chain) Do(ctx context.Context, fn func(ctx context.Context, prev Result
 	}
 	start := time.Now()
 	err := fn(ctx, c.last)
-	res := Result{
+	c.recordStep(Result{
 		Spec:     Spec{Name: "do"},
 		Err:      err,
 		Duration: time.Since(start),
-	}
-	c.results = append(c.results, res)
-	c.last = res
-	c.err = err
+	}, err)
 	return c
 }
 
@@ -285,38 +294,39 @@ func (c *Chain) OnError(fn func(Result) error) *Chain {
 	return c
 }
 
-// ForEachDir runs fn across each directory in dirs. When concurrent is true,
-// directories are processed concurrently with buffered per-directory output
-// flushed atomically upon completion; errors from all directories are
-// aggregated.
+// ForEachDir runs fn across each directory in dirs, with that directory as the
+// working directory. fn is run for every directory even if an earlier one
+// failed, and the errors from all directories are aggregated. When concurrent
+// is true, at most WithConcurrency directories are processed at once, each
+// directory's output is buffered and flushed atomically as it completes, and
+// the Executor and any callbacks it uses must be safe for concurrent use. The
+// recorded Results are always in the order of dirs.
 func (c *Chain) ForEachDir(dirs []string, concurrent bool, fn func(c *Chain, dir string)) *Chain {
 	if c.err != nil {
 		return c
 	}
+	subs := make([]*Chain, len(dirs))
 
 	if !concurrent {
-		var errs errors.M
-		for _, dir := range dirs {
-			sub := c.cloneForDir(dir, c.opts.output, c.opts.stdout, c.opts.stderr)
-			fn(sub, dir)
-			c.results = append(c.results, sub.results...)
-			c.last = sub.last
-			if sub.err != nil {
-				errs.Append(fmt.Errorf("%s: %w", dir, sub.err))
-			}
+		for i, dir := range dirs {
+			subs[i] = c.cloneForDir(dir, c.opts.output, c.opts.stdout, c.opts.stderr)
+			fn(subs[i], dir)
 		}
-		c.err = errs.Err()
-		return c
+		return c.merge(dirs, subs)
 	}
 
-	var mu sync.Mutex
-	var errs errors.M
-	var g errgroup.T
-	for _, dir := range dirs {
+	n := c.opts.concurrency
+	if n <= 0 {
+		n = runtime.GOMAXPROCS(0)
+	}
+	var mu sync.Mutex // serializes the flushing of buffered output.
+	g := errgroup.WithConcurrency(&errgroup.T{}, n)
+	for i, dir := range dirs {
 		g.Go(func() error {
 			var outBuf, stdoutBuf, stderrBuf bytes.Buffer
 			sub := c.cloneForDir(dir, &outBuf, &stdoutBuf, &stderrBuf)
 			fn(sub, dir)
+			subs[i] = sub
 
 			mu.Lock()
 			defer mu.Unlock()
@@ -329,15 +339,25 @@ func (c *Chain) ForEachDir(dirs []string, concurrent bool, fn func(c *Chain, dir
 			if stderrBuf.Len() > 0 && c.opts.stderr != nil {
 				_, _ = io.Copy(c.opts.stderr, &stderrBuf)
 			}
-			c.results = append(c.results, sub.results...)
-			c.last = sub.last
-			if sub.err != nil {
-				errs.Append(fmt.Errorf("%s: %w", dir, sub.err))
-			}
 			return nil
 		})
 	}
 	_ = g.Wait()
+	return c.merge(dirs, subs)
+}
+
+// merge records the Results and errors of the per-directory chains, in order.
+func (c *Chain) merge(dirs []string, subs []*Chain) *Chain {
+	var errs errors.M
+	for i, sub := range subs {
+		c.results = append(c.results, sub.results...)
+		if len(sub.results) > 0 {
+			c.last = sub.last
+		}
+		if sub.err != nil {
+			errs.Append(fmt.Errorf("%s: %w", dirs[i], sub.err))
+		}
+	}
 	c.err = errs.Err()
 	return c
 }

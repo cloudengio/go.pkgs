@@ -46,9 +46,14 @@ func NewFake(tb testing.TB) *Fake {
 
 // Expect scripts an exact command line (as rendered by cmdrunner.FormatCommandLine).
 func (f *Fake) Expect(cmdLine, stdout string, err error) *Fake {
+	return f.ExpectResult(cmdLine, FakeResult{Stdout: stdout, Err: err})
+}
+
+// ExpectResult is like Expect but scripts stderr as well.
+func (f *Fake) ExpectResult(cmdLine string, result FakeResult) *Fake {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.script[cmdLine] = FakeResult{Stdout: stdout, Err: err}
+	f.script[cmdLine] = result
 	return f
 }
 
@@ -61,11 +66,17 @@ func (f *Fake) ExpectSeq(cmdLine string, results ...FakeResult) *Fake {
 	return f
 }
 
-// ExpectPrefix scripts any command line starting with prefix.
+// ExpectPrefix scripts any command line starting with prefix. If several
+// prefixes match a command line, the longest wins.
 func (f *Fake) ExpectPrefix(prefix, stdout string, err error) *Fake {
+	return f.ExpectPrefixResult(prefix, FakeResult{Stdout: stdout, Err: err})
+}
+
+// ExpectPrefixResult is like ExpectPrefix but scripts stderr as well.
+func (f *Fake) ExpectPrefixResult(prefix string, result FakeResult) *Fake {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.prefix[prefix] = FakeResult{Stdout: stdout, Err: err}
+	f.prefix[prefix] = result
 	return f
 }
 
@@ -93,11 +104,10 @@ func (f *Fake) Exec(_ context.Context, spec cmdrunner.Spec) (cmdrunner.Result, e
 		fr = r
 		found = true
 	} else {
+		longest := -1
 		for p, r := range f.prefix {
-			if strings.HasPrefix(cmdLine, p) {
-				fr = r
-				found = true
-				break
+			if strings.HasPrefix(cmdLine, p) && len(p) > longest {
+				fr, found, longest = r, true, len(p)
 			}
 		}
 	}
@@ -207,8 +217,5 @@ func (f *Fake) AssertNoUnexpected() {
 }
 
 func commandLineFor(spec cmdrunner.Spec) string {
-	if spec.Shell {
-		return cmdrunner.FormatCommandLine("sh", "-c", spec.Name)
-	}
-	return cmdrunner.FormatCommandLine(spec.Name, spec.Args...)
+	return spec.CommandLine()
 }

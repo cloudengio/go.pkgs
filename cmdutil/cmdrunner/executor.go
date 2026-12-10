@@ -10,7 +10,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -26,6 +25,15 @@ type Spec struct {
 	Stdout io.Writer // optional live stdout writer (stdout is always captured in Result)
 	Stderr io.Writer // optional live stderr writer (stderr is always captured in Result)
 	Shell  bool      // if true, runs Name as a shell script via "sh -c"
+}
+
+// CommandLine returns a human-readable rendering of the command and its
+// arguments, as run by "sh -c" for a shell Spec.
+func (s Spec) CommandLine() string {
+	if s.Shell {
+		return FormatCommandLine("sh", "-c", s.Name)
+	}
+	return FormatCommandLine(s.Name, s.Args...)
 }
 
 // SpecOption configures a Spec.
@@ -68,15 +76,11 @@ type Result struct {
 	Stderr   []byte
 	Err      error
 	Duration time.Duration
-	Skipped  bool
 }
 
 // CommandLine returns a human-readable rendering of the command and its arguments.
 func (r Result) CommandLine() string {
-	if r.Spec.Shell {
-		return FormatCommandLine("sh", "-c", r.Spec.Name)
-	}
-	return FormatCommandLine(r.Spec.Name, r.Spec.Args...)
+	return r.Spec.CommandLine()
 }
 
 // Output returns Stdout as a string.
@@ -166,15 +170,28 @@ func WithDefaultStderr(w io.Writer) OSExecutorOption {
 	return func(e *OSExecutor) { e.stderr = w }
 }
 
+// DefaultWaitDelay is the default time that OSExecutor waits, after its
+// context is done, for a command's output to be closed before giving up on it.
+const DefaultWaitDelay = 5 * time.Second
+
+// WithWaitDelay sets how long an OSExecutor waits, once the context is done and
+// the command has been killed, for processes that it started to close its
+// output before returning anyway. The default is DefaultWaitDelay; zero or less
+// waits indefinitely.
+func WithWaitDelay(d time.Duration) OSExecutorOption {
+	return func(e *OSExecutor) { e.waitDelay = d }
+}
+
 // OSExecutor executes commands via os/exec.
 type OSExecutor struct {
-	stdout io.Writer
-	stderr io.Writer
+	stdout    io.Writer
+	stderr    io.Writer
+	waitDelay time.Duration
 }
 
 // NewOSExecutor returns an Executor that runs commands as OS processes.
 func NewOSExecutor(opts ...OSExecutorOption) *OSExecutor {
-	e := &OSExecutor{}
+	e := &OSExecutor{waitDelay: DefaultWaitDelay}
 	for _, opt := range opts {
 		opt(e)
 	}
@@ -191,23 +208,13 @@ func (e *OSExecutor) Exec(ctx context.Context, spec Spec) (Result, error) {
 
 	var cmd *exec.Cmd
 	if spec.Shell {
-		if dir != "" {
-			info, err := os.Stat(dir)
-			if err != nil {
-				err = fmt.Errorf("working directory %q: %w", dir, err)
-				return Result{Spec: spec, Err: err, Duration: time.Since(start)}, err
-			}
-			if !info.IsDir() {
-				err := fmt.Errorf("working directory %q is not a directory", dir)
-				return Result{Spec: spec, Err: err, Duration: time.Since(start)}, err
-			}
-		}
 		cmd = exec.CommandContext(ctx, "sh", "-c", spec.Name) //nolint:gosec // G204
 	} else {
 		cmd = exec.CommandContext(ctx, spec.Name, spec.Args...) //nolint:gosec // G204
 	}
 
 	cmd.Dir = dir
+	cmd.WaitDelay = max(e.waitDelay, 0)
 	if len(spec.Env) > 0 {
 		cmd.Env = AppendToOSEnv(spec.Env...)
 	}
@@ -221,9 +228,9 @@ func (e *OSExecutor) Exec(ctx context.Context, spec Spec) (Result, error) {
 
 	err := cmd.Run()
 	dur := time.Since(start)
-	if err != nil && !spec.Shell {
-		cmdLine := FormatCommandLine(spec.Name, spec.Args...)
-		if msg := strings.TrimSpace(stderrBuf.String()); msg != "" {
+	if err != nil {
+		cmdLine := spec.CommandLine()
+		if msg := strings.TrimSpace(tail(stderrBuf.String(), maxErrStderr)); msg != "" {
 			err = fmt.Errorf("%s: %w: %s", cmdLine, err, msg)
 		} else {
 			err = fmt.Errorf("%s: %w", cmdLine, err)
@@ -237,6 +244,17 @@ func (e *OSExecutor) Exec(ctx context.Context, spec Spec) (Result, error) {
 		Duration: dur,
 	}
 	return res, err
+}
+
+// maxErrStderr is the most stderr that is included in an error message.
+const maxErrStderr = 1024
+
+// tail returns the last n bytes of s.
+func tail(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return "..." + s[len(s)-n:]
 }
 
 func teeWriter(buf *bytes.Buffer, primary, fallback io.Writer) io.Writer {
@@ -270,8 +288,8 @@ func (d *DryRunExecutor) Exec(_ context.Context, spec Spec) (Result, error) {
 }
 
 // FormatCommandLine renders a command and its arguments for logging or error
-// messages. Empty arguments and arguments containing whitespace or quotes are
-// quoted with %q.
+// messages; it is not a shell-safe quoting. Empty arguments and arguments
+// containing whitespace or quotes are quoted with %q.
 func FormatCommandLine(name string, args ...string) string {
 	var sb strings.Builder
 	sb.WriteString(name)
@@ -287,7 +305,7 @@ func FormatCommandLine(name string, args ...string) string {
 }
 
 // FormatCommand renders a command along with any standard input formatted as a
-// shell heredoc.
+// shell heredoc, for display.
 func FormatCommand(stdin []byte, name string, args ...string) string {
 	cmd := FormatCommandLine(name, args...)
 	if len(stdin) == 0 {
@@ -297,9 +315,13 @@ func FormatCommand(stdin []byte, name string, args ...string) string {
 	if !strings.HasSuffix(in, "\n") {
 		in += "\n"
 	}
+	lines := make(map[string]bool)
+	for line := range strings.SplitSeq(in, "\n") {
+		lines[line] = true
+	}
 	eof := "EOF"
-	if strings.Contains(in, "\nEOF") {
-		eof = "CMDRUNNER_EOF"
+	for i := 1; lines[eof]; i++ {
+		eof = fmt.Sprintf("CMDRUNNER_EOF_%d", i)
 	}
 	return fmt.Sprintf("%s << '%s'\n%s%s", cmd, eof, in, eof)
 }

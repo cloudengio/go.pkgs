@@ -13,7 +13,10 @@ import (
 // Expander expands command-line arguments using Go's text/template followed by
 // environment variable expansion via os.Expand. Template expansion runs first,
 // so a template expression may evaluate to an environment variable reference
-// (e.g. "${MY_VAR}").
+// (e.g. "${MY_VAR}"). Environment expansion replaces every $name or ${name},
+// including unset ones, with the variable's value, so use "$$" for a literal
+// "$". Shell scripts are expanded with ExpandTemplate so that their own
+// variables are left to the shell.
 type Expander struct {
 	name    string
 	vars    any
@@ -52,12 +55,31 @@ func NewExpander(name string, opts ...ExpanderOption) *Expander {
 	return e
 }
 
-// Expand expands each argument in args using text/template and os.Expand.
+// Expand expands each argument in args using text/template and then os.Expand.
+// "$$" expands to a literal "$".
 func (e *Expander) Expand(args ...string) ([]string, error) {
-	mapping := e.mapping
-	if mapping == nil {
-		mapping = os.Getenv
+	expanded, err := e.ExpandTemplate(args...)
+	if err != nil {
+		return nil, err
 	}
+	lookup := e.mapping
+	if lookup == nil {
+		lookup = os.Getenv
+	}
+	mapping := func(name string) string {
+		if name == "$" {
+			return "$"
+		}
+		return lookup(name)
+	}
+	for i, arg := range expanded {
+		expanded[i] = os.Expand(arg, mapping)
+	}
+	return expanded, nil
+}
+
+// ExpandTemplate expands each argument in args using text/template only.
+func (e *Expander) ExpandTemplate(args ...string) ([]string, error) {
 	expanded := make([]string, 0, len(args))
 	for _, arg := range args {
 		tpl, err := template.New(e.name).Funcs(e.funcs).Parse(arg)
@@ -68,7 +90,7 @@ func (e *Expander) Expand(args ...string) ([]string, error) {
 		if err := tpl.Execute(&out, e.vars); err != nil {
 			return nil, err
 		}
-		expanded = append(expanded, os.Expand(out.String(), mapping))
+		expanded = append(expanded, out.String())
 	}
 	return expanded, nil
 }
