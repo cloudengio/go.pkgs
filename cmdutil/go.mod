@@ -13,9 +13,9 @@ require (
 )
 
 require (
-	cloudeng.io/algo v0.0.0-20261210184254-6648dfe88c79 // indirect
+	cloudeng.io/algo v0.0.0-20261210203704-21556aa4465e // indirect
 	cloudeng.io/os v0.0.0-20261209042949-c0f7249fdd54 // indirect
-	cloudeng.io/sys v0.0.0-20261210184254-6648dfe88c79 // indirect
+	cloudeng.io/sys v0.0.0-20261210203704-21556aa4465e // indirect
 	github.com/kr/text v0.2.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
