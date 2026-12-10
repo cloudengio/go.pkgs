@@ -23,6 +23,10 @@
 // time to live) are implemented once, in terms of Store, and hence work with
 // any implementation.
 //
+// Locker is an interface for distributed locks that implementations of Store
+// can use to extend their Scope, and NewLeaseLocker implements it using
+// leases held in a Store.
+//
 // NewMemory provides an in-memory Store, FromObjectFS adapts an ObjectFS to
 // a Store whose guarantees hold within a single process, and the localstore
 // sub-package provides a Store backed by local files whose guarantees hold
