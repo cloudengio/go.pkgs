@@ -8,13 +8,14 @@ import (
 	"context"
 
 	"cloudeng.io/file"
+	"cloudeng.io/file/objstore"
 )
 
 // FS represents the interface to a filesystem/object store that is used to
 // back Store.
 type FS interface {
 	file.FS
-	file.ObjectFS
+	objstore.ObjectFS
 }
 
 // ObjectStore represents the interface used by Objects to store and retrieve
