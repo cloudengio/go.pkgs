@@ -109,3 +109,49 @@ func TestLockedReadWriteRemove(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoveAllLocking(t *testing.T) {
+	ctx := t.Context()
+	root := filepath.Join(t.TempDir(), "root")
+	for _, f := range []string{"a", "d1/b", "d1/d2/c", "d3/e"} {
+		name := filepath.Join(root, filepath.FromSlash(f))
+		if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(f), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(root, "d1"), filepath.Join(root, "d3", "link")); err != nil && runtime.GOOS != "windows" {
+		t.Fatal(err)
+	}
+
+	// A locked file makes RemoveAll wait and leaves the file in place.
+	locked := filepath.Join(root, "d1", "d2", "c")
+	unlock, err := ilocalfs.Lock(ctx, locked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tctx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	if err := ilocalfs.RemoveAll(tctx, root, true); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("RemoveAll with a locked file: %v", err)
+	}
+	if _, err := os.Stat(locked); err != nil {
+		t.Errorf("locked file removed: %v", err)
+	}
+	if err := unlock(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ilocalfs.RemoveAll(ctx, root, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(root); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("root remains: %v", err)
+	}
+	// The target of the symlink was removed via its own path, not followed.
+	if err := ilocalfs.RemoveAll(ctx, root, true); err != nil {
+		t.Errorf("RemoveAll of a missing path: %v", err)
+	}
+}

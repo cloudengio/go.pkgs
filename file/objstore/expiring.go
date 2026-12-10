@@ -81,23 +81,41 @@ func (e *Expiring) Put(ctx context.Context, key string, data []byte, ttl time.Du
 		expires = e.now().Add(ttl)
 	}
 	raw := encodeExpiring(data, expires)
-	v, err := e.store.Put(ctx, key, raw, opts)
-	if err == nil || !opts.IfAbsent || !errors.Is(err, ErrConflict) {
-		return v, err
+	if !opts.IfAbsent {
+		return e.store.Put(ctx, key, raw, opts)
 	}
-	// Replace an existing, expired, object.
-	cur, curVersion, gerr := e.store.Get(ctx, key)
-	if gerr != nil {
-		if errors.Is(gerr, ErrNotExist) {
-			return "", err
+	// An existing object only conflicts with IfAbsent if it has not
+	// expired. Concurrent writers, and the deletion of expired objects by
+	// Get and Sweep, may change the object between the operations below,
+	// so retry until the outcome is determined by a live object, or the
+	// absence of any object, rather than by an intervening change.
+	var err error
+	for range maxExpiringPutAttempts {
+		var v Version
+		if v, err = e.store.Put(ctx, key, raw, opts); err == nil || !errors.Is(err, ErrConflict) {
+			return v, err
 		}
-		return "", gerr
+		cur, curVersion, gerr := e.store.Get(ctx, key)
+		if errors.Is(gerr, ErrNotExist) {
+			continue // deleted since the Put, try to create it again.
+		}
+		if gerr != nil {
+			return "", gerr
+		}
+		if _, curExpires, derr := decodeExpiring(cur); derr != nil || !e.expired(curExpires) {
+			return "", err // a live object, or one not written by Expiring.
+		}
+		if v, err = e.store.Put(ctx, key, raw, PutOptions{IfMatch: curVersion, Perm: opts.Perm}); err == nil || !errors.Is(err, ErrConflict) {
+			return v, err
+		}
+		// The expired object was replaced or deleted concurrently.
 	}
-	if _, curExpires, derr := decodeExpiring(cur); derr != nil || !e.expired(curExpires) {
-		return "", err
-	}
-	return e.store.Put(ctx, key, raw, PutOptions{IfMatch: curVersion, Perm: opts.Perm})
+	return "", err
 }
+
+// maxExpiringPutAttempts bounds the attempts made by Expiring.Put when an
+// IfAbsent Put is contended.
+const maxExpiringPutAttempts = 10
 
 // Get returns the contents, version and expiry time of key. ErrNotExist is
 // returned if the object does not exist or has expired, in which case it is

@@ -42,8 +42,12 @@ set and it is a regular file that can be locked.
 ```go
 func RemoveAll(ctx context.Context, path string, locking bool) error
 ```
-RemoveAll removes path and everything below it, locking each regular file as
-per Remove if locking is set.
+RemoveAll removes path and everything below it, locking each regular
+file as per Remove if locking is set. When locking, every regular file is
+removed via Remove, including those created while RemoveAll is running:
+directories are removed individually, deepest first, and any that are not
+empty because files were created in them concurrently are walked again,
+up to maxRemoveAllPasses times, after which an error is returned.
 
 ### Func ReplaceFile
 ```go

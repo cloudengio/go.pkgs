@@ -316,3 +316,83 @@ func TestScopeString(t *testing.T) {
 		t.Error("unexpected scope")
 	}
 }
+
+// hookStore runs beforeGet before each Get and beforeIfMatch before each
+// Put with IfMatch set.
+type hookStore struct {
+	*objstore.Memory
+	beforeGet, beforeIfMatch func()
+}
+
+func (h *hookStore) Put(ctx context.Context, key string, data []byte, opts objstore.PutOptions) (objstore.Version, error) {
+	if h.beforeIfMatch != nil && opts.IfMatch != "" {
+		h.beforeIfMatch()
+	}
+	return h.Memory.Put(ctx, key, data, opts)
+}
+
+func (h *hookStore) Get(ctx context.Context, key string) ([]byte, objstore.Version, error) {
+	if h.beforeGet != nil {
+		h.beforeGet()
+	}
+	return h.Memory.Get(ctx, key)
+}
+
+func TestExpiringPutIfAbsentRaces(t *testing.T) {
+	ctx := t.Context()
+	clock := newFakeClock()
+	hs := &hookStore{Memory: objstore.NewMemory()}
+	e := objstore.NewExpiring(hs, clock.Now)
+	if _, err := e.Put(ctx, "k", []byte("old"), time.Second, objstore.PutOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(time.Second)
+
+	// The expired object is deleted, eg. by a concurrent Sweep, between
+	// the conflicting Put and the Get.
+	hs.beforeGet = func() {
+		hs.beforeGet = nil
+		_ = hs.Delete(ctx, "k", "")
+	}
+	if _, err := e.Put(ctx, "k", []byte("new"), time.Minute, objstore.PutOptions{IfAbsent: true}); err != nil {
+		t.Fatalf("IfAbsent after concurrent delete: %v", err)
+	}
+
+	// The expired object is deleted between the Get and the conditional
+	// Put that would replace it.
+	clock.Advance(time.Minute)
+	hs.beforeIfMatch = func() {
+		hs.beforeIfMatch = nil
+		_ = hs.Delete(ctx, "k", "")
+	}
+	if _, err := e.Put(ctx, "k", []byte("newer"), time.Minute, objstore.PutOptions{IfAbsent: true}); err != nil {
+		t.Fatalf("IfAbsent after concurrent replacement: %v", err)
+	}
+	if data, _, _, err := e.Get(ctx, "k"); err != nil || string(data) != "newer" {
+		t.Fatalf("Get: %q, %v", data, err)
+	}
+
+	// Of many concurrent IfAbsent Puts over an expired object exactly one
+	// succeeds.
+	clock.Advance(time.Hour)
+	var (
+		wg      sync.WaitGroup
+		won     atomic.Int32
+		badErrs atomic.Int32
+	)
+	for range 16 {
+		wg.Go(func() {
+			_, err := e.Put(ctx, "k", []byte("x"), time.Minute, objstore.PutOptions{IfAbsent: true})
+			switch {
+			case err == nil:
+				won.Add(1)
+			case !errors.Is(err, objstore.ErrConflict):
+				badErrs.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if won.Load() != 1 || badErrs.Load() != 0 {
+		t.Errorf("%d successful IfAbsent Puts, %d unexpected errors", won.Load(), badErrs.Load())
+	}
+}

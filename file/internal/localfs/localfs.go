@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"time"
 
 	"cloudeng.io/os/lockedfile"
@@ -116,11 +117,35 @@ func Remove(ctx context.Context, name string, locking bool) error {
 }
 
 // RemoveAll removes path and everything below it, locking each regular
-// file as per Remove if locking is set.
+// file as per Remove if locking is set. When locking, every regular file is
+// removed via Remove, including those created while RemoveAll is running:
+// directories are removed individually, deepest first, and any that are not
+// empty because files were created in them concurrently are walked again,
+// up to maxRemoveAllPasses times, after which an error is returned.
 func RemoveAll(ctx context.Context, path string, locking bool) error {
 	if !locking {
 		return os.RemoveAll(path)
 	}
+	var err error
+	for range maxRemoveAllPasses {
+		var dirs []string
+		if dirs, err = removeFiles(ctx, path); err != nil {
+			return err
+		}
+		if err = removeDirs(dirs); err == nil {
+			return nil
+		}
+	}
+	return err
+}
+
+const maxRemoveAllPasses = 10
+
+// removeFiles removes every file below path, using Remove with locking,
+// and returns the directories below, and including, path in the order
+// that they were visited.
+func removeFiles(ctx context.Context, path string) ([]string, error) {
+	var dirs []string
 	err := filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
@@ -128,7 +153,8 @@ func RemoveAll(ctx context.Context, path string, locking bool) error {
 			}
 			return err
 		}
-		if !d.Type().IsRegular() {
+		if d.IsDir() {
+			dirs = append(dirs, p)
 			return nil
 		}
 		if err := Remove(ctx, p, true); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -136,10 +162,18 @@ func RemoveAll(ctx context.Context, path string, locking bool) error {
 		}
 		return nil
 	})
-	if err != nil {
-		return err
+	return dirs, err
+}
+
+// removeDirs removes dirs, which must be in the order visited by WalkDir,
+// deepest first.
+func removeDirs(dirs []string) error {
+	for _, d := range slices.Backward(dirs) {
+		if err := os.Remove(d); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
 	}
-	return os.RemoveAll(path)
+	return nil
 }
 
 // Lock acquires an exclusive lock on the lock file name, creating it if

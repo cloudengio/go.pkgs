@@ -70,6 +70,10 @@ func (s *Store) lock(ctx context.Context, key string) (func(), error) {
 		return nil, fmt.Errorf("localstore: lock %q: %w", key, err)
 	}
 	return func() {
+		// The lock file holds no data and closing it releases the lock
+		// even if Close reports an error (the descriptor is always
+		// closed), so the error is not reported: doing so would make a
+		// modification that has already been made appear to have failed.
 		_ = unlock()
 		mu.Unlock()
 	}, nil
