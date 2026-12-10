@@ -275,18 +275,12 @@ UnmarshalBinary implements encoding.BinaryUnmarshaler.
 
 ### Type ObjectFS
 ```go
-type ObjectFS interface {
-	Get(ctx context.Context, path string) ([]byte, error)
-	Put(ctx context.Context, path string, perm fs.FileMode, data []byte) error
-	EnsurePrefix(ctx context.Context, path string, perm fs.FileMode) error
-	Delete(ctx context.Context, path string) error
-	// DeleteAll delets all objects with the specified prefix.
-	DeleteAll(ctx context.Context, prefix string) error
-}
+type ObjectFS = objstore.ObjectFS
 ```
-ObjectFS represents a writeable object store. It is intended to backed
-by cloud or local filesystems. The permissions may be ignored by some
-implementations.
+ObjectFS represents a writeable object store.
+
+Deprecated: use cloudeng.io/file/objstore.ObjectFS. This alias will be
+removed once its remaining users have migrated.
 
 
 ### Type ReadFileFS
