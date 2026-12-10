@@ -6,7 +6,52 @@ import cloudeng.io/sync/ctxsync
 
 Package ctxsync provides context aware synchronisation primitives.
 
+## Constants
+### DefaultStripes
+```go
+const DefaultStripes = 64
+```
+DefaultStripes is the number of lock stripes used by a KeyedMutex when not
+otherwise specified.
+
+
+
 ## Types
+### Type KeyedMutex
+```go
+type KeyedMutex struct {
+	// contains filtered or unexported fields
+}
+```
+KeyedMutex provides context-aware mutual exclusion on string keys using
+a fixed number of lock stripes. A key always maps to the same stripe,
+so holders of the same key exclude each other, but distinct keys may share
+a stripe and so occasionally wait for each other. This bounds memory use
+without tracking, or cleaning up, a lock per key. Waiting for a stripe is
+abandoned when the context is done. The locks are held in-process only.
+
+### Functions
+
+```go
+func NewKeyedMutex(stripes int) *KeyedMutex
+```
+NewKeyedMutex returns a KeyedMutex with the specified number of stripes,
+or DefaultStripes if stripes is not positive.
+
+
+
+### Methods
+
+```go
+func (k *KeyedMutex) Lock(ctx context.Context, key string) (unlock func(), err error)
+```
+Lock acquires the lock for key and returns the function that releases it,
+which must be called exactly once. It returns ctx.Err() if ctx is done
+before the lock is acquired. Locks are not reentrant.
+
+
+
+
 ### Type SingleFlight
 ```go
 type SingleFlight struct {
