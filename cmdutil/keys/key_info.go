@@ -71,6 +71,13 @@ func (t Token) String() string {
 	return t.KeySpec.String() + ":****"
 }
 
+// Format implements fmt.Formatter so that all verbs, including %s, %x, %v,
+// %+v and %#v, print the redacted representation of t. Width and flags are
+// ignored.
+func (t Token) Format(f fmt.State, _ rune) {
+	formatRedacted(f, t.String())
+}
+
 const DefaultRedactionLimit = 6
 
 // LastN returns a string representation of the token value with all but the
@@ -161,6 +168,13 @@ type keyInfo struct {
 // and Extra fields redacted.
 func (k Info) String() string {
 	return k.ID + "[" + k.User + "]"
+}
+
+// Format implements fmt.Formatter so that all verbs, including %s, %x, %v,
+// %+v and %#v, print the redacted representation of k. Width and flags are
+// ignored.
+func (k Info) Format(f fmt.State, _ rune) {
+	formatRedacted(f, k.String())
 }
 
 func (k Info) Token() Token {
