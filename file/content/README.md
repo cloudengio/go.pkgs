@@ -52,7 +52,7 @@ or ; characters are found.
 ```go
 type FS interface {
 	file.FS
-	file.ObjectFS
+	objstore.ObjectFS
 }
 ```
 FS represents the interface to a filesystem/object store that is used to

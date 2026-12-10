@@ -19,6 +19,7 @@ import (
 	"cloudeng.io/file/filewalk"
 	"cloudeng.io/file/largefile"
 	"cloudeng.io/file/localfs"
+	"cloudeng.io/file/objstore"
 )
 
 var _ file.FS = (*localfs.R)(nil)
@@ -304,3 +305,8 @@ func TestRootedFS(t *testing.T) {
 		t.Errorf("file still exists on disk")
 	}
 }
+
+var (
+	_ objstore.ObjectFS = (*localfs.T)(nil)
+	_ objstore.ObjectFS = (*localfs.R)(nil)
+)

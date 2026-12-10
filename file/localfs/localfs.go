@@ -16,8 +16,8 @@ import (
 	"cloudeng.io/file"
 )
 
-// T represents the local filesystem. It implements FS, ObjectFS
-// and filewalk.FS
+// T represents the local filesystem. It implements file.FS,
+// objstore.ObjectFS and filewalk.FS.
 type T struct {
 	opts options
 }
@@ -32,7 +32,7 @@ type options struct {
 }
 
 // WithFileLocking makes ReadFile, ReadFileCtx, WriteFile, WriteFileCtx, Get
-// and Put (the ObjectFS reads and writes) hold an advisory lock on the file for the duration of the call, so
+// and Put (the objstore.ObjectFS reads and writes) hold an advisory lock on the file for the duration of the call, so
 // that a write excludes all other locked readers and writers, and reads
 // exclude writers but not each other. The lock is taken with the same
 // mechanism as cloudeng.io/os/lockedfile and so also excludes other
