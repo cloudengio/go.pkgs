@@ -7,13 +7,13 @@ require (
 	cloudeng.io/cmdutil v0.0.0-20260527194618-4cb6d4558850
 	cloudeng.io/errors v0.0.14-0.20260312171538-61fcde6ce278
 	cloudeng.io/logging v0.0.0-20261123235553-076c9b54dc11
-	cloudeng.io/os v0.0.0-20261207162947-d9f98b2bf7c9
+	cloudeng.io/os v0.0.0-20261209042949-c0f7249fdd54
 	cloudeng.io/path v0.0.10-0.20260312171538-61fcde6ce278
 	cloudeng.io/sync v0.0.12-0.20260804222138-e9281ed260ba
-	cloudeng.io/sys v0.0.0-20261123235553-076c9b54dc11
+	cloudeng.io/sys v0.0.0-20261209042949-c0f7249fdd54
 	cloudeng.io/text v0.0.16-0.20260624171915-da98fe9dec2b
 	cloudeng.io/windows v0.0.0-20251203211350-c30caae1cc5e
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	golang.org/x/sys v0.50.0
 	gopkg.in/yaml.v3 v3.0.1
 )

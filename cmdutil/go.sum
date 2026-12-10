@@ -1,9 +1,9 @@
 cloudeng.io/debug v0.0.0-20260527194618-4cb6d4558850 h1:gUar3YNqSdi+uvszdB44uBuutJnWWZX1lzAzlT/Y0IA=
 cloudeng.io/debug v0.0.0-20260527194618-4cb6d4558850/go.mod h1:MECwal0eFhXI3wixLVjNGnXohW4qGQRg+J68yQWmi9k=
-cloudeng.io/os v0.0.0-20261207162947-d9f98b2bf7c9 h1:Ma4HF1HinuhnBvgjOJkX/GIRLSEqnND4eIiF8ZkEhJY=
-cloudeng.io/os v0.0.0-20261207162947-d9f98b2bf7c9/go.mod h1:ScIb5OJPF3t9UifZ9SOVX5xvpRIy0fg/p+W3TS/C0a4=
-cloudeng.io/types v0.0.0-20261207162947-d9f98b2bf7c9 h1:mac+d3ITFXuZZO3dCvo234MFL4j7EeY3UQXQCgwDMmQ=
-cloudeng.io/types v0.0.0-20261207162947-d9f98b2bf7c9/go.mod h1:PWKCmFQwXGQKSeH6AlXwHfxUK227rTJs4FZKkMEACKE=
+cloudeng.io/os v0.0.0-20261209042949-c0f7249fdd54 h1:pnj8AUsd+4lc4fT+3vGdgntk1HJYHY0cAEaSBbGqVSk=
+cloudeng.io/os v0.0.0-20261209042949-c0f7249fdd54/go.mod h1:ScIb5OJPF3t9UifZ9SOVX5xvpRIy0fg/p+W3TS/C0a4=
+cloudeng.io/types v0.0.0-20261209042949-c0f7249fdd54 h1:GbV+u2RmodT2Y7sUzX5ZZ6ubd0pR37Djankn55nAuSE=
+cloudeng.io/types v0.0.0-20261209042949-c0f7249fdd54/go.mod h1:PWKCmFQwXGQKSeH6AlXwHfxUK227rTJs4FZKkMEACKE=
 cloudeng.io/windows v0.0.0-20251203211350-c30caae1cc5e h1:88FLgbskFkcsZSgh3jncYqYBg1J2eLHGzmdp74APrCQ=
 cloudeng.io/windows v0.0.0-20251203211350-c30caae1cc5e/go.mod h1:tUOArMXLISe8OY+lHimWwdHMev5N7MwQGczQgTYZb3Y=
 github.com/creack/pty v1.1.9/go.mod h1:oKZEueFk5CKHvIhNR5MUki03XCEU+Q6VDXinZuGJ33E=
