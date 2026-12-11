@@ -70,7 +70,8 @@ func (u *KeyStoreUpdater) Stop(ctx context.Context) {
 	u.closed = true
 	u.mu.Unlock()
 	close(u.doneCh)
-	u.wg.Wait(ctx)
+	// Stop reports nothing, so an abandoned wait cannot be reported.
+	_ = u.wg.Wait(ctx)
 }
 
 func (u *KeyStoreUpdater) scheduleRefresh(ctx context.Context, yamlOrJSON bool, fs file.ReadFileFS, files ...string) {
