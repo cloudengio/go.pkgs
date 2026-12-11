@@ -870,10 +870,10 @@ func (p *Pool) Close(ctx context.Context) error {
 		p.replenishCancel() // signal replenishment goroutines to stop
 	}
 	close(p.done) // signal pool shutdown to unblock Acquire calls
-	_ = p.wg.Wait(ctx)
 
 	// capture error but continue to cleanup VMs.
 	var errs errors.M
+	errs.Append(p.wg.Wait(ctx))
 	if err := ctx.Err(); err != nil {
 		errs.Append(err)
 	}

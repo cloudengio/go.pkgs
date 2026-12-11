@@ -33,6 +33,10 @@ func New() *SingleFlight {
 // result of the final invocation is returned as it stands.
 const MaxReissues = 8
 
+func shouldReissue(ctx context.Context, err error, shared bool) bool {
+	return shared && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) && ctx.Err() == nil
+}
+
 // Do is like singleflight.Group.Do but with different handling of context
 // cancellation. In particular, if a shared invocation returns with a canceled
 // or timed out context, but the caller's context is not canceled,
@@ -40,7 +44,7 @@ const MaxReissues = 8
 func (g *SingleFlight) Do(ctx context.Context, key string, fn func() (any, error)) (v any, err error, shared bool) { //nolint:revive // ignore error should be last to mirror singleflight.Group.Do signature
 	for range MaxReissues + 1 {
 		v, err, shared = g.g.Do(key, fn)
-		if shared && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) && ctx.Err() == nil {
+		if shouldReissue(ctx, err, shared) {
 			continue
 		}
 		return
@@ -51,15 +55,15 @@ func (g *SingleFlight) Do(ctx context.Context, key string, fn func() (any, error
 // DoChan is like singleflight.Group.DoChan but with different handling of context
 // cancellation. In particular, if a shared invocation returns with a canceled
 // or timed out context, but the caller's context is not canceled,
-// SingleFlight will reissue the invocation.
+// SingleFlight will reissue the invocation, at most MaxReissues times.
 func (g *SingleFlight) DoChan(ctx context.Context, key string, fn func() (any, error)) <-chan singleflight.Result {
 	out := make(chan singleflight.Result, 1)
 	go func() {
-		for {
+		for i := range MaxReissues + 1 {
 			ch := g.g.DoChan(key, fn)
 			select {
 			case res := <-ch:
-				if res.Shared && (errors.Is(res.Err, context.Canceled) || errors.Is(res.Err, context.DeadlineExceeded)) && ctx.Err() == nil {
+				if i < MaxReissues && shouldReissue(ctx, res.Err, res.Shared) {
 					// The invocation was shared and the error was a cancellation error, but our context is not canceled. Retry the invocation.
 					continue
 				}

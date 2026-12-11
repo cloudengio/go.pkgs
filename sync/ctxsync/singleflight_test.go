@@ -335,3 +335,38 @@ func TestSingleFlight_Forget(t *testing.T) {
 		t.Errorf("expected 2 calls because of Forget, got %d", got)
 	}
 }
+
+func TestSingleFlight_DoChan_MaxReissues(t *testing.T) {
+	sf := ctxsync.New()
+	ctx := t.Context()
+
+	var calls atomic.Int32
+	fn := func() (any, error) {
+		calls.Add(1)
+		// Force shared=true by racing two callers on the first call, or let
+		// two callers share every invocation.
+		time.Sleep(5 * time.Millisecond)
+		return nil, context.Canceled
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	results := make([]error, 2)
+	for i := range 2 {
+		go func(idx int) {
+			defer wg.Done()
+			res := <-sf.DoChan(ctx, "key-max-reissues", fn)
+			results[idx] = res.Err
+		}(i)
+	}
+	wg.Wait()
+
+	for i, err := range results {
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("caller %d: got %v, want context.Canceled", i, err)
+		}
+	}
+	if got := calls.Load(); got > int32(ctxsync.MaxReissues+2) {
+		t.Errorf("calls = %d, exceeded bounded MaxReissues (%d)", got, ctxsync.MaxReissues)
+	}
+}
