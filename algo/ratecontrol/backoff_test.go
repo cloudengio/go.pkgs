@@ -327,3 +327,37 @@ func TestNoBackoff(t *testing.T) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 }
+
+func TestBackoffJitter(t *testing.T) {
+	ctx := context.Background()
+	const steps = 4
+	bo := ratecontrol.NewExponentialBackoffJitter(time.Millisecond, steps)
+	for i := range steps {
+		start := time.Now()
+		done, err := bo.Wait(ctx, nil)
+		if err != nil || done {
+			t.Fatalf("round %d: done %v, err %v", i, done, err)
+		}
+		if limit := time.Millisecond << i; time.Since(start) > limit+time.Second {
+			t.Errorf("round %d: waited far longer than %v", i, limit)
+		}
+	}
+	if done, _ := bo.Wait(ctx, nil); !done {
+		t.Error("expected to be done after steps rounds")
+	}
+	if got, want := bo.Retries(), steps; got != want {
+		t.Errorf("got %v, want %v", got, want)
+	}
+
+	// Next draws a new delay every round and records each retry.
+	bo = ratecontrol.NewExponentialBackoffJitter(time.Millisecond, 2)
+	for range 2 {
+		if _, ok := <-bo.Next(); !ok {
+			t.Fatal("backoff finished early")
+		}
+	}
+	if _, ok := <-bo.Next(); ok || !bo.Done() {
+		t.Error("expected the backoff to be done")
+	}
+
+}
