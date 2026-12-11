@@ -237,10 +237,10 @@ type ExponentialBackoff struct {
 }
 ```
 ExponentialBackoff implements an exponential backoff algorithm. It starts
-with the specified initial delay and doubles the delay for each retry up
-to the specified number of steps, ie. the largest delay it uses is initial
-* 2^(steps-1). See WithRandomizedOffset and WithUnlimitedRetries for the
-available variations on that behaviour.
+with the specified initial delay and doubles the delay for each retry
+up to the specified number of steps, ie. the largest delay it uses is
+initial * 2^(steps-1). See WithRandomizedOffset, WithRandomizedDelays and
+WithUnlimitedRetries for the available variations on that behaviour.
 
 ### Functions
 
@@ -333,6 +333,32 @@ yields NoBackoff.
 
 
 
+### Type ExponentialBackoffJitter
+```go
+type ExponentialBackoffJitter struct {
+	*ExponentialBackoff
+}
+```
+ExponentialBackoffJitter implements an exponential backoff algorithm
+in which every delay is rerandomized: the nth delay is a new random
+value between 0 and initial * 2^n. It is an ExponentialBackoff with
+WithRandomizedDelays applied.
+
+### Functions
+
+```go
+func NewExponentialBackoffJitter(initial time.Duration, steps int, opts ...ExponentialBackoffOption) *ExponentialBackoffJitter
+```
+NewExponentialBackoffJitter returns a instance of ExponentialBackoffJitter,
+ie. NewExponentialBackoff with WithRandomizedDelays(true) applied ahead
+of any options supplied here; since later options win, an explicit
+WithRandomizedDelays(false) overrides it. If initial is less than or equal
+to zero, DefaultBackoffInterval is used. If steps is less than or equal to
+zero, DefaultBackoffSteps is used.
+
+
+
+
 ### Type ExponentialBackoffOffset
 ```go
 type ExponentialBackoffOffset struct {
@@ -368,6 +394,21 @@ ExponentialBackoffOption represents an option to NewExponentialBackoff and
 NewExponentialBackoffOffset.
 
 ### Functions
+
+```go
+func WithRandomizedDelays(v bool) ExponentialBackoffOption
+```
+WithRandomizedDelays controls whether every delay, not just the first,
+is a random duration in (0, d) where d is the delay that would otherwise
+be used, ie. initial * 2^n for the nth retry, a new value being drawn
+each time that Wait or Next is called. Rerandomizing each round keeps
+clients that started backing off together from retrying in lock step,
+whereas randomizing only the first delay (WithRandomizedOffset) leaves them
+separated by a fixed offset. The expected total delay is half that of the
+non-random algorithm and it takes precedence over WithRandomizedOffset.
+It is disabled by default, so passing false is only useful to override an
+option applied earlier, such as that applied by NewExponentialBackoffJitter.
+
 
 ```go
 func WithRandomizedOffset(v bool) ExponentialBackoffOption

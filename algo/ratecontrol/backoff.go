@@ -70,14 +70,15 @@ type Backoff interface {
 // ExponentialBackoff implements an exponential backoff algorithm. It starts
 // with the specified initial delay and doubles the delay for each retry up to
 // the specified number of steps, ie. the largest delay it uses is
-// initial * 2^(steps-1). See WithRandomizedOffset and WithUnlimitedRetries for
-// the available variations on that behaviour.
+// initial * 2^(steps-1). See WithRandomizedOffset, WithRandomizedDelays and
+// WithUnlimitedRetries for the available variations on that behaviour.
 type ExponentialBackoff struct {
 	steps            int
 	retries          int
 	nextDelay        time.Duration
 	done             bool
 	randomizedOffset bool
+	randomizedDelays bool
 	unlimitedRetries bool
 }
 
@@ -87,6 +88,7 @@ type ExponentialBackoffOption func(*exponentialBackoffOptions)
 
 type exponentialBackoffOptions struct {
 	randomizedOffset bool
+	randomizedDelays bool
 	unlimitedRetries bool
 }
 
@@ -100,6 +102,22 @@ type exponentialBackoffOptions struct {
 func WithRandomizedOffset(v bool) ExponentialBackoffOption {
 	return func(o *exponentialBackoffOptions) {
 		o.randomizedOffset = v
+	}
+}
+
+// WithRandomizedDelays controls whether every delay, not just the first, is
+// a random duration in (0, d) where d is the delay that would otherwise be
+// used, ie. initial * 2^n for the nth retry, a new value being drawn each
+// time that Wait or Next is called. Rerandomizing each round keeps clients
+// that started backing off together from retrying in lock step, whereas
+// randomizing only the first delay (WithRandomizedOffset) leaves them
+// separated by a fixed offset. The expected total delay is half that of the
+// non-random algorithm and it takes precedence over WithRandomizedOffset.
+// It is disabled by default, so passing false is only useful to override an
+// option applied earlier, such as that applied by NewExponentialBackoffJitter.
+func WithRandomizedDelays(v bool) ExponentialBackoffOption {
+	return func(o *exponentialBackoffOptions) {
+		o.randomizedDelays = v
 	}
 }
 
@@ -148,6 +166,7 @@ func NewExponentialBackoff(initial time.Duration, steps int, opts ...Exponential
 		nextDelay:        initial,
 		steps:            steps,
 		randomizedOffset: o.randomizedOffset,
+		randomizedDelays: o.randomizedDelays,
 		unlimitedRetries: o.unlimitedRetries,
 	}
 }
@@ -160,6 +179,9 @@ func (eb *ExponentialBackoff) peekDelay() (time.Duration, bool) {
 	if eb.retries >= eb.steps && !eb.unlimitedRetries {
 		eb.done = true
 		return 0, true
+	}
+	if eb.randomizedDelays && eb.nextDelay > 0 {
+		return randomOffset(eb.nextDelay), false
 	}
 	if eb.retries == 0 && eb.randomizedOffset && eb.nextDelay > 0 {
 		return randomOffset(eb.nextDelay), false
@@ -257,6 +279,27 @@ type ExponentialBackoffOffset struct {
 func NewExponentialBackoffOffset(initial time.Duration, steps int, opts ...ExponentialBackoffOption) *ExponentialBackoffOffset {
 	opts = append([]ExponentialBackoffOption{WithRandomizedOffset(true)}, opts...)
 	return &ExponentialBackoffOffset{
+		ExponentialBackoff: NewExponentialBackoff(initial, steps, opts...),
+	}
+}
+
+// ExponentialBackoffJitter implements an exponential backoff algorithm in
+// which every delay is rerandomized: the nth delay is a new random value
+// between 0 and initial * 2^n. It is an ExponentialBackoff with
+// WithRandomizedDelays applied.
+type ExponentialBackoffJitter struct {
+	*ExponentialBackoff
+}
+
+// NewExponentialBackoffJitter returns an instance of ExponentialBackoffJitter,
+// ie. NewExponentialBackoff with WithRandomizedDelays(true) applied ahead of
+// any options supplied here; since later options win, an explicit
+// WithRandomizedDelays(false) overrides it.
+// If initial is less than or equal to zero, DefaultBackoffInterval is used.
+// If steps is less than or equal to zero, DefaultBackoffSteps is used.
+func NewExponentialBackoffJitter(initial time.Duration, steps int, opts ...ExponentialBackoffOption) *ExponentialBackoffJitter {
+	opts = append([]ExponentialBackoffOption{WithRandomizedDelays(true)}, opts...)
+	return &ExponentialBackoffJitter{
 		ExponentialBackoff: NewExponentialBackoff(initial, steps, opts...),
 	}
 }
