@@ -16,16 +16,24 @@ import (
 
 // FromObjectFS returns a Store backed by ofs whose guarantees hold within
 // the current process: operations on the same key are serialized using the
-// package's process-wide KeyedMutex (configurable via InitLocks) and versions
-// are derived from object contents (see ContentVersion).
+// package's process-wide lock (see InitProcessLock) and versions are derived
+// from object contents (see ContentVersion).
 // Keys are used as paths within ofs, which should therefore be rooted at
 // an appropriate location (eg. using localfs.NewRoot). Not-exist errors
 // are recognized via errors.Is(err, fs.ErrNotExist) or, if ofs implements
 // it, an IsNotExist(error) bool method.
-func FromObjectFS(ofs ObjectFS) Store {
+//
+// The in-process lock is the only thing that makes a read-modify-write here
+// atomic, so the shared lock is what allows the Store to report
+// [ScopeProcess]: any number of Stores over the same ofs exclude each other.
+// With WithPrivateLock the serialization covers only operations issued
+// through the returned Store, and it is then the caller's responsibility to
+// ensure that it is the only Store over ofs; two Stores over one ofs with
+// private locks will interleave a read-modify-write and lose writes.
+func FromObjectFS(ofs ObjectFS, opts ...LockOption) Store {
 	return &objectFSStore{
 		fs:    ofs,
-		locks: getLocks(),
+		locks: resolveLock(opts),
 	}
 }
 

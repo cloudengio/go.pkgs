@@ -15,12 +15,26 @@ import (
 	"cloudeng.io/sync/ctxsync"
 )
 
-// FileLockStripes is the number of lock files used by NewFileLocker, and the
-// default number of in-process lock stripes when InitLocks is not called. Keys
-// are hashed to a stripe, so two unrelated keys may share one and so serialize
-// against each other; this bounds the number of lock files that accumulate in
-// the lock directory to a constant.
-const FileLockStripes = ctxsync.DefaultStripes
+// FileLockStripes is the number of lock files used by NewFileLocker. Keys are
+// hashed to one of them, so two unrelated keys may share a lock file and so
+// serialize against each other; this bounds the number of lock files that
+// accumulate in a lock directory.
+//
+// It is unrelated to the number of stripes in the in-process lock, and must
+// not be derived from it. That count is private to a process and may be
+// chosen per Locker (see WithPrivateLock), whereas this one determines file
+// names on disk and so must be agreed by every process locking over a given
+// directory: two processes that disagree map the same key to different files
+// and both acquire it, which is precisely what ScopeHost rules out. For a
+// 64/128 disagreement that is about half of all keys.
+//
+// A fixed value is the simplest form of that agreement, and suffices so long
+// as every program over a directory is built against the same version of this
+// package. Changing it is therefore an on-disk compatibility break rather
+// than an implementation detail; making it configurable would mean recording
+// the value in the directory so that later lockers adopt it instead of
+// bringing their own.
+const FileLockStripes = 64
 
 type fileLocker struct {
 	dir   string
@@ -41,22 +55,32 @@ type fileLocker struct {
 //
 // This is the implementation that a Store whose underlying storage cannot
 // make a read-modify-write sequence atomic — a Store over a keychain,
-// credential store or similar — needs in order to report [ScopeHost]. Locks
-// are not reentrant: locking the same key twice without releasing it, in one
-// goroutine or in one process, deadlocks.
-func NewFileLocker(dir string) (Locker, error) {
+// credential store or similar — needs in order to report [ScopeHost].
+//
+// No lock may be taken whilst another is held: keys are striped, so any two
+// keys may map to one lock, and nesting deadlocks whether or not the keys are
+// equal.
+//
+// The lock files carry the exclusion; the process-wide lock (see
+// InitProcessLock) only keeps goroutines of this process from queueing on
+// them. WithPrivateLock therefore does not weaken [ScopeHost], and is the way
+// to stop keys here from contending with equal keys used elsewhere in the
+// process.
+func NewFileLocker(dir string, opts ...LockOption) (Locker, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, fmt.Errorf("objstore: file locker: %w", err)
 	}
 	return &fileLocker{
 		dir:   dir,
-		locks: getLocks(),
+		locks: resolveLock(opts),
 	}, nil
 }
 
-// lockFile returns the path of the lock file for key. The hash and modulus
-// match those used by ctxsync.KeyedMutex, so the in-process lock and the lock
-// file for a key always belong to the same stripe.
+// lockFile returns the path of the lock file for key. The hash and modulus are
+// this type's own and are independent of those used by the in-process lock, so
+// two keys sharing a lock file may hold different in-process stripes and meet
+// at the file instead. That costs a system call, never exclusion, since the
+// file lock excludes descriptors of one process as well as of several.
 func (l *fileLocker) lockFile(key string) string {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(key))
