@@ -7,7 +7,6 @@ package objstore
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"path"
 
@@ -21,7 +20,8 @@ import (
 // Keys are used as paths within ofs, which should therefore be rooted at
 // an appropriate location (eg. using localfs.NewRoot). Not-exist errors
 // are recognized via errors.Is(err, fs.ErrNotExist) or, if ofs implements
-// it, an IsNotExist(error) bool method.
+// it, an IsNotExist(error) bool method. Every method reports ctx.Err() if ctx
+// is done, including whilst waiting for a key's lock, rather than blocking.
 //
 // The in-process lock is the only thing that makes a read-modify-write here
 // atomic, so the shared lock is what allows the Store to report
@@ -78,7 +78,7 @@ func (s *objectFSStore) Get(ctx context.Context, key string) ([]byte, Version, e
 		return nil, "", err
 	}
 	if !ok {
-		return nil, "", fmt.Errorf("%q: %w", key, ErrNotExist)
+		return nil, "", NotExistError(key)
 	}
 	return data, v, nil
 }
@@ -131,15 +131,15 @@ func (s *objectFSStore) delete(ctx context.Context, key string, ifMatch Version)
 			return err
 		}
 		if !ok {
-			return fmt.Errorf("%q: %w", key, ErrNotExist)
+			return NotExistError(key)
 		}
 		if cur != ifMatch {
-			return fmt.Errorf("%q: %w: version mismatch", key, ErrConflict)
+			return ConflictError(key, "version mismatch")
 		}
 	}
 	if err := s.fs.Delete(ctx, key); err != nil {
 		if s.isNotExist(err) {
-			return fmt.Errorf("%q: %w", key, ErrNotExist)
+			return NotExistError(key)
 		}
 		return err
 	}
@@ -161,7 +161,7 @@ func (s *objectFSStore) Take(ctx context.Context, key string) ([]byte, error) {
 		return nil, err
 	}
 	if !ok {
-		return nil, fmt.Errorf("%q: %w", key, ErrNotExist)
+		return nil, NotExistError(key)
 	}
 	if err := s.delete(ctx, key, ""); err != nil {
 		return nil, err

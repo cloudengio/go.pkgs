@@ -36,6 +36,10 @@ import (
 // bringing their own.
 const FileLockStripes = 64
 
+// lockDirPerm is the permission used for a lock directory created by
+// NewFileLocker; the files within hold no data and exist only to be locked.
+const lockDirPerm = 0700
+
 type fileLocker struct {
 	dir   string
 	locks *ctxsync.KeyedMutex
@@ -67,7 +71,7 @@ type fileLocker struct {
 // to stop keys here from contending with equal keys used elsewhere in the
 // process.
 func NewFileLocker(dir string, opts ...LockOption) (Locker, error) {
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if err := os.MkdirAll(dir, lockDirPerm); err != nil {
 		return nil, fmt.Errorf("objstore: file locker: %w", err)
 	}
 	return &fileLocker{

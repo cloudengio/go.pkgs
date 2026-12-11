@@ -9,6 +9,7 @@ import (
 	"errors"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,7 +31,12 @@ func TestLeaseConcurrentUse(t *testing.T) {
 		renew := func() {
 			defer wg.Done()
 			for range 20 {
-				_ = l.Extend(ctx, time.Hour)
+				// Serialized by the lease, so each Extend sees the version the
+				// previous one wrote and cannot conflict.
+				if err := l.Extend(ctx, time.Hour); err != nil {
+					t.Errorf("Extend under concurrent use: %v", err)
+					return
+				}
 			}
 		}
 		go renew()
@@ -81,7 +87,7 @@ func TestTryAcquireContentionIsNotLeaseHeld(t *testing.T) {
 	ctx := t.Context()
 	// Each Put reports a conflict, as it would if another writer always won,
 	// and the key never exists, so no lease is ever held.
-	cs := &conflictStore{Memory: objstore.NewMemory()}
+	cs := newConflictStore(-1)
 	_, err := objstore.TryAcquire(ctx, cs, "lock", time.Minute)
 	if errors.Is(err, objstore.ErrLeaseHeld) {
 		t.Errorf("contention reported as ErrLeaseHeld: %v", err)
@@ -255,4 +261,123 @@ func TestFileLockerExcludesConcurrentHolders(t *testing.T) {
 	if maxHeld != 1 {
 		t.Errorf("%d holders at once, want 1", maxHeld)
 	}
+}
+
+// slowClockStore advances a fake clock on every store operation, standing in
+// for a store whose round-trips take real time. Leases must measure their ttl
+// from the write that commits them, not from before the operations that lead
+// up to it, so a lease taken or extended through this store must still have
+// time left on it.
+type slowClockStore struct {
+	*objstore.Memory
+	clock *fakeClock
+	delay time.Duration
+}
+
+func (s *slowClockStore) tick() { s.clock.Advance(s.delay) }
+
+func (s *slowClockStore) Get(ctx context.Context, key string) ([]byte, objstore.Version, error) {
+	defer s.tick()
+	return s.Memory.Get(ctx, key)
+}
+
+func (s *slowClockStore) Put(ctx context.Context, key string, data []byte, opts objstore.PutOptions) (objstore.Version, error) {
+	defer s.tick()
+	return s.Memory.Put(ctx, key, data, opts)
+}
+
+func (s *slowClockStore) Delete(ctx context.Context, key string, ifMatch objstore.Version) error {
+	defer s.tick()
+	return s.Memory.Delete(ctx, key, ifMatch)
+}
+
+// A lease's ttl must run from the instant the store accepts the record, not
+// from before the operations that lead up to it: a ttl shorter than those take
+// used to be recorded as already expired.
+func TestLeaseExpiryMeasuredFromTheCommittingWrite(t *testing.T) {
+	ctx := t.Context()
+	clock := newFakeClock()
+	// Each operation consumes a third of the ttl, so the operations an
+	// acquisition needs would exhaust it if the expiry were stamped up front.
+	const ttl = 300 * time.Millisecond
+	s := &slowClockStore{Memory: objstore.NewMemory(), clock: clock, delay: ttl / 3}
+	opt := objstore.WithLeaseClock(clock.Now)
+
+	// An expired lease held by somebody else, so that acquiring it takes the
+	// read-then-conditional-write path rather than a plain create.
+	if _, err := objstore.TryAcquire(ctx, s, "lock", time.Nanosecond, opt); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(time.Second)
+
+	before := clock.Now()
+	l, err := objstore.TryAcquire(ctx, s, "lock", ttl, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expires := l.Expires()
+	if !expires.After(clock.Now()) {
+		t.Errorf("TryAcquire returned a lease expiring at %v, already past %v", expires, clock.Now())
+	}
+	// The exact invariant, rather than merely that some time is left: the ttl
+	// must have been added to a clock read after the store operations that
+	// precede the write, so the expiry is strictly later than it would be had
+	// it been computed on entry. This is what fails if the record is encoded
+	// once up front rather than once per attempt, immediately before the Put.
+	if deadline := before.Add(ttl); !expires.After(deadline) {
+		t.Errorf("lease expires at %v, not after %v: the ttl was measured from before the read, not from the committing write", expires, deadline)
+	}
+
+	// The same for Extend, which costs one operation.
+	if err := l.Extend(ctx, ttl); err != nil {
+		t.Fatal(err)
+	}
+	if expires := l.Expires(); !expires.After(clock.Now()) {
+		t.Errorf("Extend left the lease expiring at %v, already past %v", expires, clock.Now())
+	}
+}
+
+// Expires must not block on the store, so that it is safe to call from a
+// renewal timer whilst another goroutine is extending the lease.
+func TestLeaseExpiresDoesNotBlockOnTheStore(t *testing.T) {
+	ctx := t.Context()
+	release := make(chan struct{})
+	s := &blockingStore{Memory: objstore.NewMemory(), release: release, entered: make(chan struct{}, 1)}
+	l, err := objstore.TryAcquire(ctx, s, "lock", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.block.Store(true)
+	extended := make(chan error, 1)
+	go func() { extended <- l.Extend(ctx, time.Hour) }()
+	// Wait until Extend is inside the store, then read the expiry: it must
+	// come back rather than waiting for the Put to finish.
+	<-s.entered
+	done := make(chan time.Time, 1)
+	go func() { done <- l.Expires() }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Error("Expires blocked while a concurrent Extend was in the store")
+	}
+	close(release)
+	if err := <-extended; err != nil {
+		t.Errorf("Extend: %v", err)
+	}
+}
+
+// blockingStore holds Put inside the store until released.
+type blockingStore struct {
+	*objstore.Memory
+	block   atomic.Bool
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (s *blockingStore) Put(ctx context.Context, key string, data []byte, opts objstore.PutOptions) (objstore.Version, error) {
+	if s.block.Load() {
+		s.entered <- struct{}{}
+		<-s.release
+	}
+	return s.Memory.Put(ctx, key, data, opts)
 }

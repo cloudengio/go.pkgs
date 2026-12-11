@@ -33,6 +33,7 @@ func Run(t *testing.T, newStore func(t *testing.T) objstore.Store) {
 		{"InvalidKeys", testInvalidKeys},
 		{"Copies", testCopies},
 		{"Scope", testScope},
+		{"Context", testContext},
 		{"ConcurrentTake", testConcurrentTake},
 		{"ConcurrentUpdate", testConcurrentUpdate},
 		{"List", testList},
@@ -202,11 +203,34 @@ func testCopies(t *testing.T, s objstore.Store) {
 func testScope(t *testing.T, s objstore.Store) {
 	switch scope := s.Scope(); scope {
 	case objstore.ScopeProcess, objstore.ScopeHost, objstore.ScopeGlobal:
-		if scope.String() != s.Scope().String() {
-			t.Errorf("Scope is not stable: %v then %v", scope, s.Scope())
+		if again := s.Scope(); again != scope {
+			t.Errorf("Scope is not stable: %v then %v", scope, again)
 		}
 	default:
 		t.Errorf("Scope() = %v, which is not one of process, host or global", scope)
+	}
+}
+
+// testContext checks that a context which is already done is reported rather
+// than the operation being attempted, which is what lets a caller rely on
+// cancellation reaching a Store at all.
+func testContext(t *testing.T, s objstore.Store) {
+	ctx, cancel := context.WithCancel(t.Context())
+	if _, err := s.Put(ctx, "ctx", []byte("v"), objstore.PutOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if _, _, err := s.Get(ctx, "ctx"); !errors.Is(err, context.Canceled) {
+		t.Errorf("Get with a canceled context: got %v, want context.Canceled", err)
+	}
+	if _, err := s.Put(ctx, "ctx", []byte("v"), objstore.PutOptions{}); !errors.Is(err, context.Canceled) {
+		t.Errorf("Put with a canceled context: got %v, want context.Canceled", err)
+	}
+	if err := s.Delete(ctx, "ctx", ""); !errors.Is(err, context.Canceled) {
+		t.Errorf("Delete with a canceled context: got %v, want context.Canceled", err)
+	}
+	if _, err := s.Take(ctx, "ctx"); !errors.Is(err, context.Canceled) {
+		t.Errorf("Take with a canceled context: got %v, want context.Canceled", err)
 	}
 }
 
@@ -284,15 +308,15 @@ func testConcurrentTake(t *testing.T, s objstore.Store) {
 
 // Increment atomically increments the decimal counter stored in key.
 func Increment(ctx context.Context, s objstore.Store, key string) error {
-	_, err := objstore.Update(ctx, s, key, func(old []byte, exists bool) ([]byte, error) {
+	_, err := objstore.Update(ctx, s, key, func(old []byte, exists bool) (objstore.UpdateAction, []byte, error) {
 		n := 0
 		if exists {
 			var err error
 			if n, err = strconv.Atoi(string(old)); err != nil {
-				return nil, err
+				return objstore.UpdateNone, nil, err
 			}
 		}
-		return []byte(strconv.Itoa(n + 1)), nil
+		return objstore.UpdateWrite, []byte(strconv.Itoa(n + 1)), nil
 	}, objstore.WithUpdateAttempts(1000))
 	return err
 }

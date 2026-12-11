@@ -50,30 +50,30 @@ func testScopesAgree(t *testing.T, s1, s2 objstore.Store) {
 	}
 }
 
-// skipProcessScope reports whether the cross-instance guarantees apply.
-func skipProcessScope(t *testing.T, s objstore.Store) bool {
+// requireCrossInstanceScope skips the test unless s reports a Scope whose
+// guarantees cover clients beyond the Store value itself.
+func requireCrossInstanceScope(t *testing.T, s objstore.Store) {
+	t.Helper()
 	if s.Scope() == objstore.ScopeProcess {
 		t.Skipf("%T reports %v, whose guarantees need not hold across two Stores", s, s.Scope())
-		return true
 	}
-	return false
 }
 
 func testCrossInstanceVisible(t *testing.T, s1, s2 objstore.Store) {
-	if skipProcessScope(t, s1) {
-		return
-	}
+	requireCrossInstanceScope(t, s1)
 	ctx := t.Context()
-	v, err := s1.Put(ctx, "k", []byte("written by s1"), objstore.PutOptions{})
-	if err != nil {
+	if _, err := s1.Put(ctx, "k", []byte("written by s1"), objstore.PutOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	data, gv, err := s2.Get(ctx, "k")
 	if err != nil || string(data) != "written by s1" {
 		t.Fatalf("Get from the second store: %q, %v", data, err)
 	}
-	if gv != v {
-		t.Errorf("version from the second store = %q, want %q", gv, v)
+	// Version is opaque and implementations need not render it identically in
+	// two Store values, so what is required is that the one reported by the
+	// second store works as a precondition against the first.
+	if _, err := s1.Put(ctx, "k", []byte("written via the other store's version"), objstore.PutOptions{IfMatch: gv}); err != nil {
+		t.Errorf("IfMatch with the version reported by the other store: %v", err)
 	}
 	// A precondition set by one store must be enforced against the other.
 	if _, err := s2.Put(ctx, "k", []byte("x"), objstore.PutOptions{IfAbsent: true}); !errors.Is(err, objstore.ErrConflict) {
@@ -87,9 +87,7 @@ func testCrossInstanceVisible(t *testing.T, s1, s2 objstore.Store) {
 // testCrossInstanceTake is the check that a Store whose exclusion is held in
 // the Store value fails: two instances must not both be given one object.
 func testCrossInstanceTake(t *testing.T, s1, s2 objstore.Store) {
-	if skipProcessScope(t, s1) {
-		return
-	}
+	requireCrossInstanceScope(t, s1)
 	ctx := t.Context()
 	for round := range 10 {
 		key := fmt.Sprintf("take/%d", round)
@@ -127,9 +125,8 @@ func testCrossInstanceTake(t *testing.T, s1, s2 objstore.Store) {
 }
 
 func testCrossInstanceUpdate(t *testing.T, s1, s2 objstore.Store) {
-	if skipProcessScope(t, s1) {
-		return
-	}
+	requireCrossInstanceScope(t, s1)
+	ctx := t.Context()
 	const perWorker = 20
 	var wg sync.WaitGroup
 	for i := range concurrency {
@@ -139,7 +136,7 @@ func testCrossInstanceUpdate(t *testing.T, s1, s2 objstore.Store) {
 		}
 		wg.Go(func() {
 			for range perWorker {
-				if err := Increment(t.Context(), s, "counter"); err != nil {
+				if err := Increment(ctx, s, "counter"); err != nil {
 					t.Errorf("Increment: %v", err)
 					return
 				}
@@ -147,7 +144,7 @@ func testCrossInstanceUpdate(t *testing.T, s1, s2 objstore.Store) {
 		})
 	}
 	wg.Wait()
-	data, _, err := s1.Get(t.Context(), "counter")
+	data, _, err := s1.Get(ctx, "counter")
 	if err != nil || string(data) != fmt.Sprint(concurrency*perWorker) {
 		t.Fatalf("counter = %q, %v, want %d", data, err, concurrency*perWorker)
 	}

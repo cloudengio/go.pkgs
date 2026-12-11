@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"cloudeng.io/algo/ratecontrol"
 )
 
 // ErrNotExpiring is returned for objects that were not written by Expiring.
@@ -27,17 +29,36 @@ const expiryHeaderLen = 5 + 8
 // read and can be deleted in bulk using Sweep. Expiry is determined using
 // the clock of each client.
 type Expiring struct {
-	store Store
-	now   func() time.Time
+	store   Store
+	now     func() time.Time
+	backoff func() ratecontrol.Backoff
+}
+
+// ExpiringOption represents an option to NewExpiring.
+type ExpiringOption func(*Expiring)
+
+// WithExpiringBackoff sets the backoff taken between attempts by Put and Take,
+// see DefaultBackoff for the default and for what is required of a
+// replacement. A nil argument, or one that returns nil, selects the default.
+// It is a function rather than a value because each operation takes its own
+// instance: one Expiring serves any number of concurrent operations.
+func WithExpiringBackoff(backoff func() ratecontrol.Backoff) ExpiringOption {
+	return func(e *Expiring) {
+		e.backoff = backoff
+	}
 }
 
 // NewExpiring returns an Expiring that uses s and the clock now, or
 // time.Now if now is nil.
-func NewExpiring(s Store, now func() time.Time) *Expiring {
+func NewExpiring(s Store, now func() time.Time, opts ...ExpiringOption) *Expiring {
 	if now == nil {
 		now = time.Now
 	}
-	return &Expiring{store: s, now: now}
+	e := &Expiring{store: s, now: now}
+	for _, fn := range opts {
+		fn(e)
+	}
+	return e
 }
 
 // Store returns the underlying Store.
@@ -84,40 +105,24 @@ func (e *Expiring) Put(ctx context.Context, key string, data []byte, ttl time.Du
 	if !opts.IfAbsent {
 		return e.store.Put(ctx, key, raw, opts)
 	}
-	// An existing object only conflicts with IfAbsent if it has not
-	// expired. Concurrent writers, and the deletion of expired objects by
-	// Get and Sweep, may change the object between the operations below,
-	// so retry until the outcome is determined by a live object, or the
-	// absence of any object, rather than by an intervening change.
-	var err error
-	backoff := minBackoff
-	for attempt := 1; attempt <= maxExpiringAttempts; attempt++ {
-		if attempt > 1 {
-			var serr error
-			if backoff, serr = nextBackoff(ctx, backoff); serr != nil {
-				return "", serr
+	// An existing object only conflicts with IfAbsent if it has not expired,
+	// which is a precondition on the value rather than on mere existence and
+	// so cannot be stated in PutOptions. Update evaluates it against the
+	// object the write is made conditional on, and retries if a concurrent
+	// writer, or the deletion of an expired object by Get or Sweep, changes it
+	// in between.
+	return Update(ctx, e.store, key, func(cur []byte, exists bool) (UpdateAction, []byte, error) {
+		if exists {
+			if _, curExpires, derr := decodeExpiring(cur); derr != nil || !e.expired(curExpires) {
+				// A live object, or one not written by Expiring: IfAbsent is
+				// not satisfied and no retry can change that.
+				return UpdateNone, nil, ConflictError(key, "object exists")
 			}
 		}
-		var v Version
-		if v, err = e.store.Put(ctx, key, raw, opts); err == nil || !errors.Is(err, ErrConflict) {
-			return v, err
-		}
-		cur, curVersion, gerr := e.store.Get(ctx, key)
-		if errors.Is(gerr, ErrNotExist) {
-			continue // deleted since the Put, try to create it again.
-		}
-		if gerr != nil {
-			return "", gerr
-		}
-		if _, curExpires, derr := decodeExpiring(cur); derr != nil || !e.expired(curExpires) {
-			return "", err // a live object, or one not written by Expiring.
-		}
-		if v, err = e.store.Put(ctx, key, raw, PutOptions{IfMatch: curVersion, Perm: opts.Perm}); err == nil || !errors.Is(err, ErrConflict) {
-			return v, err
-		}
-		// The expired object was replaced or deleted concurrently.
-	}
-	return "", fmt.Errorf("objstore: put of %q abandoned after %d attempts: %w", key, maxExpiringAttempts, err)
+		// Absent, or expired and so treated as absent.
+		return UpdateWrite, raw, nil
+	}, WithUpdateAttempts(maxExpiringAttempts), WithUpdateBackoff(e.backoff),
+		WithUpdatePerm(opts.Perm), WithUpdateOp("put"))
 }
 
 // maxExpiringAttempts bounds the attempts made by Expiring.Put and
@@ -137,6 +142,9 @@ func (e *Expiring) Get(ctx context.Context, key string) ([]byte, Version, time.T
 		return nil, "", time.Time{}, fmt.Errorf("%q: %w", key, err)
 	}
 	if e.expired(expires) {
+		// Best-effort reclamation: the caller is told the object does not
+		// exist whether or not it could be removed, so a failure here is not
+		// worth reporting in its place.
 		_ = e.store.Delete(ctx, key, v)
 		return nil, "", time.Time{}, ErrNotExist
 	}
@@ -154,39 +162,39 @@ func (e *Expiring) Get(ctx context.Context, key string) ([]byte, Version, time.T
 // changes in between. The object returned is nevertheless the exact object
 // removed, so no two callers can be given the same object.
 func (e *Expiring) Take(ctx context.Context, key string) ([]byte, error) {
-	backoff := minBackoff
-	for attempt := 1; ; attempt++ {
-		raw, v, err := e.store.Get(ctx, key)
-		if err != nil {
-			return nil, err
+	// taken and expired are assigned on every call, since the decision is
+	// remade against the object each attempt reads.
+	var taken []byte
+	var expired bool
+	// A conflict means the object was replaced since it was read, so Update
+	// re-reads rather than removing an object whose contents were never
+	// returned to the caller.
+	_, err := Update(ctx, e.store, key, func(raw []byte, exists bool) (UpdateAction, []byte, error) {
+		taken, expired = nil, false
+		if !exists {
+			return UpdateNone, nil, NotExistError(key)
 		}
-		data, expires, err := decodeExpiring(raw)
-		if err != nil {
-			return nil, fmt.Errorf("%q: %w", key, err)
+		data, expires, derr := decodeExpiring(raw)
+		if derr != nil {
+			// Refused, and so left in the store as Get leaves it.
+			return UpdateNone, nil, fmt.Errorf("%q: %w", key, derr)
 		}
 		if e.expired(expires) {
-			_ = e.store.Delete(ctx, key, v)
-			return nil, ErrNotExist
+			// Reclaimed, as in Get, but the caller is told it does not exist.
+			expired = true
+			return UpdateDelete, nil, nil
 		}
-		switch err = e.store.Delete(ctx, key, v); {
-		case err == nil:
-			return data, nil
-		case errors.Is(err, ErrNotExist):
-			// Removed by another caller after the Get above.
-			return nil, ErrNotExist
-		case !errors.Is(err, ErrConflict):
-			return nil, err
-		}
-		// Replaced since the Get above: re-read rather than remove an object
-		// whose contents were never returned.
-		if attempt >= maxExpiringAttempts {
-			return nil, fmt.Errorf("objstore: take of %q abandoned after %d attempts: %w", key, attempt, err)
-		}
-		var serr error
-		if backoff, serr = nextBackoff(ctx, backoff); serr != nil {
-			return nil, serr
-		}
+		taken = data
+		return UpdateDelete, nil, nil
+	}, WithUpdateAttempts(maxExpiringAttempts), WithUpdateBackoff(e.backoff),
+		WithUpdateOp("take"))
+	if err != nil {
+		return nil, err
 	}
+	if expired {
+		return nil, ErrNotExist
+	}
+	return taken, nil
 }
 
 // Delete removes key, see Store.Delete.

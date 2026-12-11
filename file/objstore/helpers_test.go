@@ -55,29 +55,57 @@ func TestHashedKey(t *testing.T) {
 	}
 }
 
-// conflictStore returns ErrConflict from every Put.
+// conflictStore returns ErrConflict from the first refusePuts calls to Put, or
+// from every one of them if refusePuts is negative, and from every Delete
+// whilst refuseDeletes is set. It drives a retry loop deterministically,
+// without needing concurrency to provoke a conflict.
 type conflictStore struct {
 	*objstore.Memory
-	puts atomic.Int32
+	refusePuts    atomic.Int64
+	refuseDeletes atomic.Bool
+	puts, deletes atomic.Int64
 }
 
-func (c *conflictStore) Put(context.Context, string, []byte, objstore.PutOptions) (objstore.Version, error) {
+// newConflictStore returns a conflictStore that refuses the first refusePuts
+// calls to Put, or every one of them if refusePuts is negative.
+func newConflictStore(refusePuts int64) *conflictStore {
+	s := &conflictStore{Memory: objstore.NewMemory()}
+	s.refusePuts.Store(refusePuts)
+	return s
+}
+
+func (c *conflictStore) Put(ctx context.Context, key string, data []byte, opts objstore.PutOptions) (objstore.Version, error) {
 	c.puts.Add(1)
-	return "", objstore.ErrConflict
+	if n := c.refusePuts.Load(); n < 0 || c.refusePuts.Add(-1) >= 0 {
+		return "", objstore.ConflictError(key, "refused by conflictStore")
+	}
+	return c.Memory.Put(ctx, key, data, opts)
+}
+
+func (c *conflictStore) Delete(ctx context.Context, key string, ifMatch objstore.Version) error {
+	c.deletes.Add(1)
+	if c.refuseDeletes.Load() {
+		return objstore.ConflictError(key, "refused by conflictStore")
+	}
+	return c.Memory.Delete(ctx, key, ifMatch)
 }
 
 func TestUpdateErrors(t *testing.T) {
 	ctx := t.Context()
 	s := objstore.NewMemory()
 	abort := errors.New("abort")
-	if _, err := objstore.Update(ctx, s, "k", func([]byte, bool) ([]byte, error) { return nil, abort }); !errors.Is(err, abort) {
+	if _, err := objstore.Update(ctx, s, "k", func([]byte, bool) (objstore.UpdateAction, []byte, error) {
+		return objstore.UpdateNone, nil, abort
+	}); !errors.Is(err, abort) {
 		t.Errorf("fn error: %v", err)
 	}
 	if _, _, err := s.Get(ctx, "k"); !errors.Is(err, objstore.ErrNotExist) {
 		t.Errorf("aborted update wrote the object: %v", err)
 	}
-	cs := &conflictStore{Memory: objstore.NewMemory()}
-	write := func([]byte, bool) ([]byte, error) { return []byte("x"), nil }
+	cs := newConflictStore(-1)
+	write := func([]byte, bool) (objstore.UpdateAction, []byte, error) {
+		return objstore.UpdateWrite, []byte("x"), nil
+	}
 	if _, err := objstore.Update(ctx, cs, "k", write, objstore.WithUpdateAttempts(3)); !errors.Is(err, objstore.ErrConflict) || cs.puts.Load() != 3 {
 		t.Errorf("exhausted attempts: %v after %d Puts", err, cs.puts.Load())
 	}

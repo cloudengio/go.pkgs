@@ -67,14 +67,25 @@ func (s *Store) path(key string) string {
 	return filepath.Join(s.root, filepath.FromSlash(key))
 }
 
-// lock acquires the in-process and inter-process locks for key.
-func (s *Store) lock(ctx context.Context, key string) (func(), error) {
+// lock acquires the in-process and inter-process locks for key. The returned
+// function releases them and reports any error from doing so: objstore.Locker
+// permits an implementation to report that the lock had been lost, which
+// means mutual exclusion may have been violated whilst it was held, so the
+// callers below join it to their own result rather than discarding it. It is
+// released with a context that cannot be cancelled, since the lock must be
+// given up even when the operation's context is already done.
+func (s *Store) lock(ctx context.Context, key string) (func() error, error) {
 	unlock, err := s.locker.Lock(ctx, key)
 	if err != nil {
 		return nil, fmt.Errorf("localstore: lock %q: %w", key, err)
 	}
-	// The file locker's unlock ignores its context and cannot fail.
-	return func() { _ = unlock(ctx) }, nil
+	release := context.WithoutCancel(ctx)
+	return func() error {
+		if err := unlock(release); err != nil {
+			return fmt.Errorf("localstore: unlock %q: %w", key, err)
+		}
+		return nil
+	}, nil
 }
 
 func (s *Store) read(key string) ([]byte, objstore.Version, bool, error) {
@@ -102,13 +113,13 @@ func (s *Store) Get(ctx context.Context, key string) ([]byte, objstore.Version, 
 		return nil, "", err
 	}
 	if !ok {
-		return nil, "", fmt.Errorf("%q: %w", key, objstore.ErrNotExist)
+		return nil, "", objstore.NotExistError(key)
 	}
 	return data, v, nil
 }
 
 // Put implements objstore.Store.
-func (s *Store) Put(ctx context.Context, key string, data []byte, opts objstore.PutOptions) (objstore.Version, error) {
+func (s *Store) Put(ctx context.Context, key string, data []byte, opts objstore.PutOptions) (_ objstore.Version, err error) {
 	if err := objstore.ValidateKey(key); err != nil {
 		return "", err
 	}
@@ -116,13 +127,15 @@ func (s *Store) Put(ctx context.Context, key string, data []byte, opts objstore.
 	if err != nil {
 		return "", err
 	}
-	defer unlock()
+	defer func() { err = errors.Join(err, unlock()) }()
 	_, cur, ok, err := s.read(key)
 	if err != nil {
 		return "", err
 	}
 	if err := opts.Check(ok, cur); err != nil {
-		return "", err
+		// Check does not know the key; wrapping keeps Put's conflicts worded
+		// like Delete's rather than arriving without one.
+		return "", fmt.Errorf("%q: %w", key, err)
 	}
 	if err := ilocalfs.ReplaceFile(s.path(key), data, opts.FileMode(), dirPerm); err != nil {
 		return "", fmt.Errorf("localstore: put %q: %w", key, err)
@@ -131,7 +144,7 @@ func (s *Store) Put(ctx context.Context, key string, data []byte, opts objstore.
 }
 
 // Delete implements objstore.Store.
-func (s *Store) Delete(ctx context.Context, key string, ifMatch objstore.Version) error {
+func (s *Store) Delete(ctx context.Context, key string, ifMatch objstore.Version) (err error) {
 	if err := objstore.ValidateKey(key); err != nil {
 		return err
 	}
@@ -139,16 +152,16 @@ func (s *Store) Delete(ctx context.Context, key string, ifMatch objstore.Version
 	if err != nil {
 		return err
 	}
-	defer unlock()
+	defer func() { err = errors.Join(err, unlock()) }()
 	_, cur, ok, err := s.read(key)
 	if err != nil {
 		return err
 	}
 	if !ok {
-		return fmt.Errorf("%q: %w", key, objstore.ErrNotExist)
+		return objstore.NotExistError(key)
 	}
 	if ifMatch != "" && cur != ifMatch {
-		return fmt.Errorf("%q: %w: version mismatch", key, objstore.ErrConflict)
+		return objstore.ConflictError(key, "version mismatch")
 	}
 	return s.remove(key)
 }
@@ -157,7 +170,7 @@ func (s *Store) remove(key string) error {
 	// The caller holds the key's lock.
 	if err := ilocalfs.Remove(context.Background(), s.path(key), false); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("%q: %w", key, objstore.ErrNotExist)
+			return objstore.NotExistError(key)
 		}
 		return err
 	}
@@ -165,7 +178,7 @@ func (s *Store) remove(key string) error {
 }
 
 // Take implements objstore.Store.
-func (s *Store) Take(ctx context.Context, key string) ([]byte, error) {
+func (s *Store) Take(ctx context.Context, key string) (_ []byte, err error) {
 	if err := objstore.ValidateKey(key); err != nil {
 		return nil, err
 	}
@@ -173,13 +186,13 @@ func (s *Store) Take(ctx context.Context, key string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	defer func() { err = errors.Join(err, unlock()) }()
 	data, _, ok, err := s.read(key)
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
-		return nil, fmt.Errorf("%q: %w", key, objstore.ErrNotExist)
+		return nil, objstore.NotExistError(key)
 	}
 	if err := s.remove(key); err != nil {
 		return nil, err
