@@ -32,9 +32,11 @@ func Run(t *testing.T, newStore func(t *testing.T) objstore.Store) {
 		{"Take", testTake},
 		{"InvalidKeys", testInvalidKeys},
 		{"Copies", testCopies},
+		{"Scope", testScope},
 		{"ConcurrentTake", testConcurrentTake},
 		{"ConcurrentUpdate", testConcurrentUpdate},
 		{"List", testList},
+		{"ListDuringMutation", testListDuringMutation},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.fn(t, newStore(t))
@@ -175,6 +177,73 @@ func testCopies(t *testing.T, s objstore.Store) {
 	clear(out)
 	if again, _, err := s.Get(ctx, "k"); err != nil || string(again) != "original" {
 		t.Fatalf("Get after clearing Get's output: %q, %v", again, err)
+	}
+	// Take's result is owned by the caller too: clearing it must not reach
+	// the store, including any other object it holds.
+	if _, err := s.Put(ctx, "other", []byte("untouched"), objstore.PutOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	taken, err := s.Take(ctx, "k")
+	if err != nil || string(taken) != "original" {
+		t.Fatalf("Take: %q, %v", taken, err)
+	}
+	clear(taken)
+	if data, _, err := s.Get(ctx, "other"); err != nil || string(data) != "untouched" {
+		t.Fatalf("Get after clearing Take's output: %q, %v", data, err)
+	}
+	if _, err := s.Put(ctx, "k", []byte("rewritten"), objstore.PutOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if data, _, err := s.Get(ctx, "k"); err != nil || string(data) != "rewritten" {
+		t.Fatalf("Get after clearing Take's output and re-Putting: %q, %v", data, err)
+	}
+}
+
+func testScope(t *testing.T, s objstore.Store) {
+	switch scope := s.Scope(); scope {
+	case objstore.ScopeProcess, objstore.ScopeHost, objstore.ScopeGlobal:
+		if scope.String() != s.Scope().String() {
+			t.Errorf("Scope is not stable: %v then %v", scope, s.Scope())
+		}
+	default:
+		t.Errorf("Scope() = %v, which is not one of process, host or global", scope)
+	}
+}
+
+// testListDuringMutation checks the one thing that Lister promises about
+// concurrent change: keys created or deleted whilst a listing is in progress
+// may or may not be returned, but iterating must neither fail nor yield a
+// key that was never written.
+func testListDuringMutation(t *testing.T, s objstore.Store) {
+	lister, ok := s.(objstore.Lister)
+	if !ok {
+		t.Skipf("%T does not implement objstore.Lister", s)
+	}
+	ctx := t.Context()
+	written := map[string]bool{}
+	for i := range 10 {
+		k := fmt.Sprintf("m/%02d", i)
+		if _, err := s.Put(ctx, k, []byte(k), objstore.PutOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		written[k] = true
+	}
+	deleted := 0
+	for k, err := range lister.List(ctx, "m/") {
+		if err != nil {
+			t.Fatalf("List whilst deleting: %v", err)
+		}
+		if !written[k] {
+			t.Errorf("List yielded %q, which was never written", k)
+			continue
+		}
+		if err := s.Delete(ctx, k, ""); err != nil && !errors.Is(err, objstore.ErrNotExist) {
+			t.Fatalf("Delete(%q) during List: %v", k, err)
+		}
+		deleted++
+	}
+	if deleted == 0 {
+		t.Error("List yielded no keys")
 	}
 }
 

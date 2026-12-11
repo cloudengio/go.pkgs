@@ -7,6 +7,7 @@ package objstore
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"iter"
 	"slices"
 	"strconv"
@@ -41,7 +42,7 @@ func (m *Memory) Get(_ context.Context, key string) ([]byte, Version, error) {
 	defer m.mu.Unlock()
 	obj, ok := m.objs[key]
 	if !ok {
-		return nil, "", ErrNotExist
+		return nil, "", fmt.Errorf("%q: %w", key, ErrNotExist)
 	}
 	return bytes.Clone(obj.data), obj.version, nil
 }
@@ -72,10 +73,10 @@ func (m *Memory) Delete(_ context.Context, key string, ifMatch Version) error {
 	defer m.mu.Unlock()
 	cur, ok := m.objs[key]
 	if !ok {
-		return ErrNotExist
+		return fmt.Errorf("%q: %w", key, ErrNotExist)
 	}
 	if ifMatch != "" && cur.version != ifMatch {
-		return ErrConflict
+		return fmt.Errorf("%q: %w: version mismatch", key, ErrConflict)
 	}
 	delete(m.objs, key)
 	return nil
@@ -90,9 +91,11 @@ func (m *Memory) Take(_ context.Context, key string) ([]byte, error) {
 	defer m.mu.Unlock()
 	obj, ok := m.objs[key]
 	if !ok {
-		return nil, ErrNotExist
+		return nil, fmt.Errorf("%q: %w", key, ErrNotExist)
 	}
 	delete(m.objs, key)
+	// The object is no longer referenced by the store, so its data can be
+	// handed to the caller without a copy.
 	return obj.data, nil
 }
 

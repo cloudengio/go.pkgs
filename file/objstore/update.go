@@ -64,8 +64,13 @@ func Update(ctx context.Context, s Store, key string, fn UpdateFunc, opts ...Upd
 	for attempt := 1; ; attempt++ {
 		old, v, err := s.Get(ctx, key)
 		exists := err == nil
-		if err != nil && !errors.Is(err, ErrNotExist) {
-			return "", err
+		if err != nil {
+			if !errors.Is(err, ErrNotExist) {
+				return "", err
+			}
+			// Store.Get is not required to return a zero Version alongside
+			// ErrNotExist, and IfMatch with IfAbsent is ErrInvalidOptions.
+			old, v = nil, ""
 		}
 		data, err := fn(old, exists)
 		if err != nil {
@@ -88,8 +93,12 @@ func Update(ctx context.Context, s Store, key string, fn UpdateFunc, opts ...Upd
 	}
 }
 
-// jitter returns a random duration in [d/2, d).
+// jitter returns a random duration in [d/2, d] for a positive d, and zero
+// otherwise.
 func jitter(d time.Duration) time.Duration {
+	if d <= 0 {
+		return 0
+	}
 	return d/2 + rand.N(d/2+1) //nolint:gosec // G404: jitter does not need a cryptographic RNG.
 }
 

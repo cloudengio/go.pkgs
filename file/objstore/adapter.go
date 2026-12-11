@@ -7,10 +7,11 @@ package objstore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"path"
 
-	"cloudeng.io/file/objstore/internal/stripes"
+	"cloudeng.io/sync/ctxsync"
 )
 
 // FromObjectFS returns a Store backed by ofs whose guarantees hold only
@@ -22,12 +23,15 @@ import (
 // are recognized via errors.Is(err, fs.ErrNotExist) or, if ofs implements
 // it, an IsNotExist(error) bool method.
 func FromObjectFS(ofs ObjectFS) Store {
-	return &objectFSStore{fs: ofs}
+	return &objectFSStore{
+		fs:    ofs,
+		locks: ctxsync.NewKeyedMutex(ctxsync.DefaultStripes),
+	}
 }
 
 type objectFSStore struct {
 	fs    ObjectFS
-	locks stripes.Mutexes
+	locks *ctxsync.KeyedMutex
 }
 
 func (s *objectFSStore) isNotExist(err error) bool {
@@ -56,15 +60,17 @@ func (s *objectFSStore) Get(ctx context.Context, key string) ([]byte, Version, e
 	if err := ValidateKey(key); err != nil {
 		return nil, "", err
 	}
-	mu := s.locks.For(key)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock, err := s.locks.Lock(ctx, key)
+	if err != nil {
+		return nil, "", err
+	}
+	defer unlock()
 	data, v, ok, err := s.get(ctx, key)
 	if err != nil {
 		return nil, "", err
 	}
 	if !ok {
-		return nil, "", ErrNotExist
+		return nil, "", fmt.Errorf("%q: %w", key, ErrNotExist)
 	}
 	return data, v, nil
 }
@@ -74,9 +80,11 @@ func (s *objectFSStore) Put(ctx context.Context, key string, data []byte, opts P
 	if err := ValidateKey(key); err != nil {
 		return "", err
 	}
-	mu := s.locks.For(key)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock, err := s.locks.Lock(ctx, key)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	_, cur, ok, err := s.get(ctx, key)
 	if err != nil {
 		return "", err
@@ -100,9 +108,11 @@ func (s *objectFSStore) Delete(ctx context.Context, key string, ifMatch Version)
 	if err := ValidateKey(key); err != nil {
 		return err
 	}
-	mu := s.locks.For(key)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock, err := s.locks.Lock(ctx, key)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	return s.delete(ctx, key, ifMatch)
 }
 
@@ -113,15 +123,15 @@ func (s *objectFSStore) delete(ctx context.Context, key string, ifMatch Version)
 			return err
 		}
 		if !ok {
-			return ErrNotExist
+			return fmt.Errorf("%q: %w", key, ErrNotExist)
 		}
 		if cur != ifMatch {
-			return ErrConflict
+			return fmt.Errorf("%q: %w: version mismatch", key, ErrConflict)
 		}
 	}
 	if err := s.fs.Delete(ctx, key); err != nil {
 		if s.isNotExist(err) {
-			return ErrNotExist
+			return fmt.Errorf("%q: %w", key, ErrNotExist)
 		}
 		return err
 	}
@@ -133,15 +143,17 @@ func (s *objectFSStore) Take(ctx context.Context, key string) ([]byte, error) {
 	if err := ValidateKey(key); err != nil {
 		return nil, err
 	}
-	mu := s.locks.For(key)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock, err := s.locks.Lock(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	data, _, ok, err := s.get(ctx, key)
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
-		return nil, ErrNotExist
+		return nil, fmt.Errorf("%q: %w", key, ErrNotExist)
 	}
 	if err := s.delete(ctx, key, ""); err != nil {
 		return nil, err

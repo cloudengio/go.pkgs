@@ -90,7 +90,14 @@ func (e *Expiring) Put(ctx context.Context, key string, data []byte, ttl time.Du
 	// so retry until the outcome is determined by a live object, or the
 	// absence of any object, rather than by an intervening change.
 	var err error
-	for range maxExpiringPutAttempts {
+	backoff := minBackoff
+	for attempt := 1; attempt <= maxExpiringAttempts; attempt++ {
+		if attempt > 1 {
+			if serr := sleep(ctx, jitter(backoff)); serr != nil {
+				return "", serr
+			}
+			backoff = min(backoff*2, maxBackoff)
+		}
 		var v Version
 		if v, err = e.store.Put(ctx, key, raw, opts); err == nil || !errors.Is(err, ErrConflict) {
 			return v, err
@@ -110,12 +117,12 @@ func (e *Expiring) Put(ctx context.Context, key string, data []byte, ttl time.Du
 		}
 		// The expired object was replaced or deleted concurrently.
 	}
-	return "", err
+	return "", fmt.Errorf("objstore: put of %q abandoned after %d attempts: %w", key, maxExpiringAttempts, err)
 }
 
-// maxExpiringPutAttempts bounds the attempts made by Expiring.Put when an
-// IfAbsent Put is contended.
-const maxExpiringPutAttempts = 10
+// maxExpiringAttempts bounds the attempts made by Expiring.Put and
+// Expiring.Take when the object is concurrently modified.
+const maxExpiringAttempts = 10
 
 // Get returns the contents, version and expiry time of key. ErrNotExist is
 // returned if the object does not exist or has expired, in which case it is
@@ -136,21 +143,50 @@ func (e *Expiring) Get(ctx context.Context, key string) ([]byte, Version, time.T
 	return data, v, expires, nil
 }
 
-// Take atomically reads and removes key, returning ErrNotExist if it does
-// not exist or has expired.
+// Take reads and removes key, returning ErrNotExist if it does not exist or
+// has expired, and ErrNotExpiring for objects not written by Put. An object
+// is removed only once its contents have been decoded and are being returned
+// to the caller: an object that Take refuses is left in the store, as Get
+// leaves it, rather than being destroyed.
+//
+// Unlike Store.Take this is not a single atomic operation but a read followed
+// by a conditional delete, retried, with randomized backoff, if the object
+// changes in between. The object returned is nevertheless the exact object
+// removed, so no two callers can be given the same object.
 func (e *Expiring) Take(ctx context.Context, key string) ([]byte, error) {
-	raw, err := e.store.Take(ctx, key)
-	if err != nil {
-		return nil, err
+	backoff := minBackoff
+	for attempt := 1; ; attempt++ {
+		raw, v, err := e.store.Get(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		data, expires, err := decodeExpiring(raw)
+		if err != nil {
+			return nil, fmt.Errorf("%q: %w", key, err)
+		}
+		if e.expired(expires) {
+			_ = e.store.Delete(ctx, key, v)
+			return nil, ErrNotExist
+		}
+		switch err = e.store.Delete(ctx, key, v); {
+		case err == nil:
+			return data, nil
+		case errors.Is(err, ErrNotExist):
+			// Removed by another caller after the Get above.
+			return nil, ErrNotExist
+		case !errors.Is(err, ErrConflict):
+			return nil, err
+		}
+		// Replaced since the Get above: re-read rather than remove an object
+		// whose contents were never returned.
+		if attempt >= maxExpiringAttempts {
+			return nil, fmt.Errorf("objstore: take of %q abandoned after %d attempts: %w", key, attempt, err)
+		}
+		if err := sleep(ctx, jitter(backoff)); err != nil {
+			return nil, err
+		}
+		backoff = min(backoff*2, maxBackoff)
 	}
-	data, expires, err := decodeExpiring(raw)
-	if err != nil {
-		return nil, fmt.Errorf("%q: %w", key, err)
-	}
-	if e.expired(expires) {
-		return nil, ErrNotExist
-	}
-	return data, nil
 }
 
 // Delete removes key, see Store.Delete.

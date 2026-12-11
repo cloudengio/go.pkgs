@@ -19,22 +19,22 @@ import (
 
 	ilocalfs "cloudeng.io/file/internal/localfs"
 	"cloudeng.io/file/objstore"
-	"cloudeng.io/file/objstore/internal/stripes"
 )
 
 // Store is an objstore.Store and objstore.Lister that stores each object in
 // its own file below a root directory. Operations that modify an object
-// are serialized, across goroutines and processes, using a fixed number of
-// lock stripes: an in-process mutex and a lock file (in the .locks
-// sub-directory of the root) selected by the object's key. The file
-// operations and locking are shared with cloudeng.io/file/localfs. Objects
+// are serialized, across goroutines and processes, using an
+// objstore.Locker over the .locks sub-directory of the root (see
+// objstore.NewFileLocker), so that all stores over the same root agree on
+// the lock namespace by construction. The file operations are shared with
+// cloudeng.io/file/localfs. Objects
 // are written to a temporary file that is then renamed into place so that
 // readers never observe partially written objects and Get requires no
 // lock. Versions are derived from object contents. Writes are not synced to
 // stable storage.
 type Store struct {
-	root  string
-	locks stripes.Mutexes
+	root   string
+	locker objstore.Locker
 }
 
 const (
@@ -44,10 +44,14 @@ const (
 
 // New returns a Store rooted at root, creating root if necessary.
 func New(root string) (*Store, error) {
-	if err := os.MkdirAll(filepath.Join(root, lockDir), dirPerm); err != nil {
+	if err := os.MkdirAll(root, dirPerm); err != nil {
 		return nil, fmt.Errorf("localstore: %w", err)
 	}
-	return &Store{root: root}, nil
+	locker, err := objstore.NewFileLocker(filepath.Join(root, lockDir))
+	if err != nil {
+		return nil, fmt.Errorf("localstore: %w", err)
+	}
+	return &Store{root: root, locker: locker}, nil
 }
 
 // Root returns the store's root directory.
@@ -61,22 +65,12 @@ func (s *Store) path(key string) string {
 
 // lock acquires the in-process and inter-process locks for key.
 func (s *Store) lock(ctx context.Context, key string) (func(), error) {
-	idx := stripes.Index(key)
-	mu := &s.locks[idx]
-	mu.Lock()
-	unlock, err := ilocalfs.Lock(ctx, filepath.Join(s.root, lockDir, fmt.Sprintf("%02d", idx)))
+	unlock, err := s.locker.Lock(ctx, key)
 	if err != nil {
-		mu.Unlock()
 		return nil, fmt.Errorf("localstore: lock %q: %w", key, err)
 	}
-	return func() {
-		// The lock file holds no data and closing it releases the lock
-		// even if Close reports an error (the descriptor is always
-		// closed), so the error is not reported: doing so would make a
-		// modification that has already been made appear to have failed.
-		_ = unlock()
-		mu.Unlock()
-	}, nil
+	// The file locker's unlock ignores its context and cannot fail.
+	return func() { _ = unlock(ctx) }, nil
 }
 
 func (s *Store) read(key string) ([]byte, objstore.Version, bool, error) {
@@ -101,7 +95,7 @@ func (s *Store) Get(_ context.Context, key string) ([]byte, objstore.Version, er
 		return nil, "", err
 	}
 	if !ok {
-		return nil, "", objstore.ErrNotExist
+		return nil, "", fmt.Errorf("%q: %w", key, objstore.ErrNotExist)
 	}
 	return data, v, nil
 }
@@ -144,10 +138,10 @@ func (s *Store) Delete(ctx context.Context, key string, ifMatch objstore.Version
 		return err
 	}
 	if !ok {
-		return objstore.ErrNotExist
+		return fmt.Errorf("%q: %w", key, objstore.ErrNotExist)
 	}
 	if ifMatch != "" && cur != ifMatch {
-		return objstore.ErrConflict
+		return fmt.Errorf("%q: %w: version mismatch", key, objstore.ErrConflict)
 	}
 	return s.remove(key)
 }
@@ -156,7 +150,7 @@ func (s *Store) remove(key string) error {
 	// The caller holds the key's lock.
 	if err := ilocalfs.Remove(context.Background(), s.path(key), false); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return objstore.ErrNotExist
+			return fmt.Errorf("%q: %w", key, objstore.ErrNotExist)
 		}
 		return err
 	}
@@ -178,7 +172,7 @@ func (s *Store) Take(ctx context.Context, key string) ([]byte, error) {
 		return nil, err
 	}
 	if !ok {
-		return nil, objstore.ErrNotExist
+		return nil, fmt.Errorf("%q: %w", key, objstore.ErrNotExist)
 	}
 	if err := s.remove(key); err != nil {
 		return nil, err
