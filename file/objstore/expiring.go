@@ -93,10 +93,10 @@ func (e *Expiring) Put(ctx context.Context, key string, data []byte, ttl time.Du
 	backoff := minBackoff
 	for attempt := 1; attempt <= maxExpiringAttempts; attempt++ {
 		if attempt > 1 {
-			if serr := sleep(ctx, jitter(backoff)); serr != nil {
+			var serr error
+			if backoff, serr = nextBackoff(ctx, backoff); serr != nil {
 				return "", serr
 			}
-			backoff = min(backoff*2, maxBackoff)
 		}
 		var v Version
 		if v, err = e.store.Put(ctx, key, raw, opts); err == nil || !errors.Is(err, ErrConflict) {
@@ -182,10 +182,10 @@ func (e *Expiring) Take(ctx context.Context, key string) ([]byte, error) {
 		if attempt >= maxExpiringAttempts {
 			return nil, fmt.Errorf("objstore: take of %q abandoned after %d attempts: %w", key, attempt, err)
 		}
-		if err := sleep(ctx, jitter(backoff)); err != nil {
-			return nil, err
+		var serr error
+		if backoff, serr = nextBackoff(ctx, backoff); serr != nil {
+			return nil, serr
 		}
-		backoff = min(backoff*2, maxBackoff)
 	}
 }
 

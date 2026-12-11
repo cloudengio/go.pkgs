@@ -86,8 +86,11 @@ func (s *Store) read(key string) ([]byte, objstore.Version, bool, error) {
 }
 
 // Get implements objstore.Store.
-func (s *Store) Get(_ context.Context, key string) ([]byte, objstore.Version, error) {
+func (s *Store) Get(ctx context.Context, key string) ([]byte, objstore.Version, error) {
 	if err := objstore.ValidateKey(key); err != nil {
+		return nil, "", err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
 	data, v, ok, err := s.read(key)

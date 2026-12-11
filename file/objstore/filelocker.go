@@ -15,10 +15,11 @@ import (
 	"cloudeng.io/sync/ctxsync"
 )
 
-// FileLockStripes is the number of lock files, and of in-process locks, used
-// by NewFileLocker. Keys are hashed to a stripe, so two unrelated keys may
-// share one and so serialize against each other; this bounds the number of
-// lock files that accumulate in the lock directory to a constant.
+// FileLockStripes is the number of lock files used by NewFileLocker, and the
+// default number of in-process lock stripes when InitLocks is not called. Keys
+// are hashed to a stripe, so two unrelated keys may share one and so serialize
+// against each other; this bounds the number of lock files that accumulate in
+// the lock directory to a constant.
 const FileLockStripes = ctxsync.DefaultStripes
 
 type fileLocker struct {
@@ -49,7 +50,7 @@ func NewFileLocker(dir string) (Locker, error) {
 	}
 	return &fileLocker{
 		dir:   dir,
-		locks: ctxsync.NewKeyedMutex(FileLockStripes),
+		locks: getLocks(),
 	}, nil
 }
 

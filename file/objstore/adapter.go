@@ -14,10 +14,10 @@ import (
 	"cloudeng.io/sync/ctxsync"
 )
 
-// FromObjectFS returns a Store backed by ofs whose guarantees hold only
-// within the current process and only for access made via the returned
-// Store: operations on the same key are serialized using in-process locks
-// and versions are derived from object contents (see ContentVersion).
+// FromObjectFS returns a Store backed by ofs whose guarantees hold within
+// the current process: operations on the same key are serialized using the
+// package's process-wide KeyedMutex (configurable via InitLocks) and versions
+// are derived from object contents (see ContentVersion).
 // Keys are used as paths within ofs, which should therefore be rooted at
 // an appropriate location (eg. using localfs.NewRoot). Not-exist errors
 // are recognized via errors.Is(err, fs.ErrNotExist) or, if ofs implements
@@ -25,7 +25,7 @@ import (
 func FromObjectFS(ofs ObjectFS) Store {
 	return &objectFSStore{
 		fs:    ofs,
-		locks: ctxsync.NewKeyedMutex(ctxsync.DefaultStripes),
+		locks: getLocks(),
 	}
 }
 

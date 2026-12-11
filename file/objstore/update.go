@@ -86,11 +86,18 @@ func Update(ctx context.Context, s Store, key string, fn UpdateFunc, opts ...Upd
 		if attempt >= o.attempts {
 			return "", fmt.Errorf("objstore: update of %q abandoned after %d attempts: %w", key, attempt, err)
 		}
-		if err := sleep(ctx, jitter(backoff)); err != nil {
-			return "", err
+		var serr error
+		if backoff, serr = nextBackoff(ctx, backoff); serr != nil {
+			return "", serr
 		}
-		backoff = min(backoff*2, maxBackoff)
 	}
+}
+
+func nextBackoff(ctx context.Context, backoff time.Duration) (time.Duration, error) {
+	if err := sleep(ctx, jitter(backoff)); err != nil {
+		return 0, err
+	}
+	return min(backoff*2, maxBackoff), nil
 }
 
 // jitter returns a random duration in [d/2, d] for a positive d, and zero
