@@ -171,6 +171,83 @@ When runs fn(c) if cond is true and no prior step has failed.
 
 
 
+### Type CommandConfig
+```go
+type CommandConfig struct {
+	Name    string   `yaml:"name,omitempty" doc:"optional name for the command used in log and error messages"`
+	Command string   `yaml:"command" doc:"executable (with optional space-separated arguments, e.g. 'go vet ./...', quoting is not supported), or shell script when shell is true"`
+	Args    []string `yaml:"args,omitempty" doc:"optional additional arguments for command (disallowed when shell is true)"`
+	Shell   bool     `yaml:"shell,omitempty" doc:"run command via sh -c"`
+	Dir     string   `yaml:"dir,omitempty" doc:"working directory for the command, relative to the base directory (or the current directory if there is none), or absolute"`
+}
+```
+CommandConfig describes a single command or shell script to run. Commands
+are run as written: shell scripts, in particular, are run by "sh -c",
+so configuration must come from a trusted source.
+
+### Methods
+
+```go
+func (c CommandConfig) Label(index int) string
+```
+Label returns c.Name if non-empty, or "#<index+1>".
+
+
+```go
+func (c CommandConfig) Spec(baseDir string, expand func(string) (string, error)) (Spec, error)
+```
+Spec builds a Spec from c relative to baseDir. If expand is non-nil,
+it is called on Dir and (for non-shell commands) on the executable and each
+argument, after the command has been split on white space; each expanded
+word remains a single argument. Shell scripts are not passed to expand so
+that the shell handles its own variables.
+
+
+```go
+func (c CommandConfig) Validate() error
+```
+Validate checks that c has a non-empty command and does not combine shell
+with args.
+
+
+
+
+### Type CommandsConfig
+```go
+type CommandsConfig []CommandConfig
+```
+CommandsConfig is an ordered list of CommandConfig entries.
+
+### Methods
+
+```go
+func (cc CommandsConfig) Run(ctx context.Context, baseDir string, expand func(string) (string, error), opts ...Option) *Chain
+```
+Run constructs a Chain with opts and executes all commands in cc in order,
+returning the Chain. See RunOn.
+
+
+```go
+func (cc CommandsConfig) RunOn(ctx context.Context, chain *Chain, baseDir string, expand func(string) (string, error)) *Chain
+```
+RunOn validates cc and, if it is valid, executes all commands in cc in order
+on chain, stopping at the first failure, and returns chain. An invalid cc,
+or a command that cannot be built, is reported as the error of chain
+without running anything further. See CommandConfig.Spec for how baseDir
+and expand are applied. If chain has an Expander (see WithExpander) then it,
+not expand, expands each executable and argument, and expand is used only
+for directories, so that values are never expanded twice. expand may be
+called concurrently if chain is used with ForEachDir.
+
+
+```go
+func (cc CommandsConfig) Validate() error
+```
+Validate validates every entry in cc.
+
+
+
+
 ### Type DryRunExecutor
 ```go
 type DryRunExecutor struct {
@@ -572,6 +649,13 @@ WithSpecStdout sets an additional live stdout writer for a single Spec.
 
 
 
+
+
+
+## Examples
+### [ExampleChain](https://pkg.go.dev/cloudeng.io/cmdutil/cmdrunner?tab=doc#example-Chain)
+
+### [ExampleChain_pipeAndThen](https://pkg.go.dev/cloudeng.io/cmdutil/cmdrunner?tab=doc#example-Chain_pipeAndThen)
 
 
 
