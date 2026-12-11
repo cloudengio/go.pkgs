@@ -34,6 +34,22 @@ func TestConformance(t *testing.T) {
 	objstoretest.Run(t, func(t *testing.T) objstore.Store { return newStore(t) })
 }
 
+func TestScopeConformance(t *testing.T) {
+	objstoretest.RunScope(t, func(t *testing.T) (objstore.Store, objstore.Store) {
+		t.Helper()
+		root := filepath.Join(t.TempDir(), "store")
+		s1, err := localstore.New(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s2, err := localstore.New(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s1, s2
+	})
+}
+
 func TestFilesAndPermissions(t *testing.T) {
 	s := newStore(t)
 	ctx := t.Context()

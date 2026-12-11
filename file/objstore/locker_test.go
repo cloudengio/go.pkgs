@@ -18,7 +18,7 @@ func TestLeaseLocker(t *testing.T) {
 	ctx := t.Context()
 	store := objstore.NewMemory()
 	l := objstore.NewLeaseLocker(store, "locks/", time.Minute,
-		objstore.WithLeasePollInterval(2*time.Millisecond))
+		leasePoll(2*time.Millisecond))
 
 	var wg sync.WaitGroup
 	counter := 0 // protected by the lock; -race verifies.
@@ -47,7 +47,7 @@ func TestLeaseLockerContextAndLoss(t *testing.T) {
 	ctx := t.Context()
 	store := objstore.NewMemory()
 	l := objstore.NewLeaseLocker(store, "locks/", time.Minute,
-		objstore.WithLeasePollInterval(2*time.Millisecond))
+		leasePoll(2*time.Millisecond))
 
 	unlock, err := l.Lock(ctx, "k")
 	if err != nil {

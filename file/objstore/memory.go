@@ -33,22 +33,28 @@ func NewMemory() *Memory {
 }
 
 // Get implements Store.
-func (m *Memory) Get(_ context.Context, key string) ([]byte, Version, error) {
+func (m *Memory) Get(ctx context.Context, key string) ([]byte, Version, error) {
 	if err := ValidateKey(key); err != nil {
+		return nil, "", err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	obj, ok := m.objs[key]
 	if !ok {
-		return nil, "", ErrNotExist
+		return nil, "", NotExistError(key)
 	}
 	return bytes.Clone(obj.data), obj.version, nil
 }
 
 // Put implements Store.
-func (m *Memory) Put(_ context.Context, key string, data []byte, opts PutOptions) (Version, error) {
+func (m *Memory) Put(ctx context.Context, key string, data []byte, opts PutOptions) (Version, error) {
 	if err := ValidateKey(key); err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	m.mu.Lock()
@@ -64,35 +70,43 @@ func (m *Memory) Put(_ context.Context, key string, data []byte, opts PutOptions
 }
 
 // Delete implements Store.
-func (m *Memory) Delete(_ context.Context, key string, ifMatch Version) error {
+func (m *Memory) Delete(ctx context.Context, key string, ifMatch Version) error {
 	if err := ValidateKey(key); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	cur, ok := m.objs[key]
 	if !ok {
-		return ErrNotExist
+		return NotExistError(key)
 	}
 	if ifMatch != "" && cur.version != ifMatch {
-		return ErrConflict
+		return ConflictError(key, "version mismatch")
 	}
 	delete(m.objs, key)
 	return nil
 }
 
 // Take implements Store.
-func (m *Memory) Take(_ context.Context, key string) ([]byte, error) {
+func (m *Memory) Take(ctx context.Context, key string) ([]byte, error) {
 	if err := ValidateKey(key); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	obj, ok := m.objs[key]
 	if !ok {
-		return nil, ErrNotExist
+		return nil, NotExistError(key)
 	}
 	delete(m.objs, key)
+	// The object is no longer referenced by the store, so its data can be
+	// handed to the caller without a copy.
 	return obj.data, nil
 }
 

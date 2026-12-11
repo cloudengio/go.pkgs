@@ -10,24 +10,36 @@ import (
 	"io/fs"
 	"path"
 
-	"cloudeng.io/file/objstore/internal/stripes"
+	"cloudeng.io/sync/ctxsync"
 )
 
-// FromObjectFS returns a Store backed by ofs whose guarantees hold only
-// within the current process and only for access made via the returned
-// Store: operations on the same key are serialized using in-process locks
-// and versions are derived from object contents (see ContentVersion).
+// FromObjectFS returns a Store backed by ofs whose guarantees hold within
+// the current process: operations on the same key are serialized using the
+// package's process-wide lock (see InitProcessLock) and versions are derived
+// from object contents (see ContentVersion).
 // Keys are used as paths within ofs, which should therefore be rooted at
 // an appropriate location (eg. using localfs.NewRoot). Not-exist errors
 // are recognized via errors.Is(err, fs.ErrNotExist) or, if ofs implements
-// it, an IsNotExist(error) bool method.
-func FromObjectFS(ofs ObjectFS) Store {
-	return &objectFSStore{fs: ofs}
+// it, an IsNotExist(error) bool method. Every method reports ctx.Err() if ctx
+// is done, including whilst waiting for a key's lock, rather than blocking.
+//
+// The in-process lock is the only thing that makes a read-modify-write here
+// atomic, so the shared lock is what allows the Store to report
+// [ScopeProcess]: any number of Stores over the same ofs exclude each other.
+// With WithPrivateLock the serialization covers only operations issued
+// through the returned Store, and it is then the caller's responsibility to
+// ensure that it is the only Store over ofs; two Stores over one ofs with
+// private locks will interleave a read-modify-write and lose writes.
+func FromObjectFS(ofs ObjectFS, opts ...LockOption) Store {
+	return &objectFSStore{
+		fs:    ofs,
+		locks: resolveLock(opts, WithProcessLock()),
+	}
 }
 
 type objectFSStore struct {
 	fs    ObjectFS
-	locks stripes.Mutexes
+	locks *ctxsync.KeyedMutex
 }
 
 func (s *objectFSStore) isNotExist(err error) bool {
@@ -56,15 +68,17 @@ func (s *objectFSStore) Get(ctx context.Context, key string) ([]byte, Version, e
 	if err := ValidateKey(key); err != nil {
 		return nil, "", err
 	}
-	mu := s.locks.For(key)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock, err := s.locks.Lock(ctx, key)
+	if err != nil {
+		return nil, "", err
+	}
+	defer unlock()
 	data, v, ok, err := s.get(ctx, key)
 	if err != nil {
 		return nil, "", err
 	}
 	if !ok {
-		return nil, "", ErrNotExist
+		return nil, "", NotExistError(key)
 	}
 	return data, v, nil
 }
@@ -74,9 +88,11 @@ func (s *objectFSStore) Put(ctx context.Context, key string, data []byte, opts P
 	if err := ValidateKey(key); err != nil {
 		return "", err
 	}
-	mu := s.locks.For(key)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock, err := s.locks.Lock(ctx, key)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	_, cur, ok, err := s.get(ctx, key)
 	if err != nil {
 		return "", err
@@ -100,9 +116,11 @@ func (s *objectFSStore) Delete(ctx context.Context, key string, ifMatch Version)
 	if err := ValidateKey(key); err != nil {
 		return err
 	}
-	mu := s.locks.For(key)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock, err := s.locks.Lock(ctx, key)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	return s.delete(ctx, key, ifMatch)
 }
 
@@ -113,15 +131,15 @@ func (s *objectFSStore) delete(ctx context.Context, key string, ifMatch Version)
 			return err
 		}
 		if !ok {
-			return ErrNotExist
+			return NotExistError(key)
 		}
 		if cur != ifMatch {
-			return ErrConflict
+			return ConflictError(key, "version mismatch")
 		}
 	}
 	if err := s.fs.Delete(ctx, key); err != nil {
 		if s.isNotExist(err) {
-			return ErrNotExist
+			return NotExistError(key)
 		}
 		return err
 	}
@@ -133,15 +151,17 @@ func (s *objectFSStore) Take(ctx context.Context, key string) ([]byte, error) {
 	if err := ValidateKey(key); err != nil {
 		return nil, err
 	}
-	mu := s.locks.For(key)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock, err := s.locks.Lock(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	data, _, ok, err := s.get(ctx, key)
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
-		return nil, ErrNotExist
+		return nil, NotExistError(key)
 	}
 	if err := s.delete(ctx, key, ""); err != nil {
 		return nil, err

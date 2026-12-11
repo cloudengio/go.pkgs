@@ -102,8 +102,9 @@ func (o PutOptions) Check(exists bool, current Version) error {
 
 // Store is a store of small objects that supports atomic, conditional
 // operations. All methods return ErrInvalidKey for keys that do not satisfy
-// ValidateKey. The data passed to Put is copied, and the data returned by
-// Get and Take is owned by the caller.
+// ValidateKey, and ctx.Err() for a context that is already done when they are
+// called, in preference to attempting the operation. The data passed to Put
+// is copied, and the data returned by Get and Take is owned by the caller.
 type Store interface {
 	// Get returns the contents and current version of key, or ErrNotExist.
 	Get(ctx context.Context, key string) ([]byte, Version, error)
@@ -128,6 +129,20 @@ type Lister interface {
 	// keys is unspecified, and keys created or deleted concurrently may
 	// or may not be returned.
 	List(ctx context.Context, prefix string) iter.Seq2[string, error]
+}
+
+// NotExistError returns an error wrapping ErrNotExist that identifies key. It
+// is intended for use by Store implementations, so that the errors they
+// return are worded alike.
+func NotExistError(key string) error {
+	return fmt.Errorf("%q: %w", key, ErrNotExist)
+}
+
+// ConflictError returns an error wrapping ErrConflict that identifies key and
+// why the precondition was not met. It is intended for use by Store
+// implementations, so that the errors they return are worded alike.
+func ConflictError(key, reason string) error {
+	return fmt.Errorf("%q: %w: %s", key, ErrConflict, reason)
 }
 
 // ContentVersion returns a Version derived from the contents of data. It is
