@@ -322,7 +322,7 @@ func (q *CompletionQueue) Close(ctx context.Context) error {
 		for i, cq := range queues {
 			errs.Append(q.closeCQ(ctx, fmt.Sprintf("releasing vm from outcome queue %q", names[i]), cq.cq))
 		}
-		q.wg.Wait(ctx)
+		errs.Append(q.wg.Wait(ctx))
 		q.closeErr = errs.Err()
 	})
 	return q.closeErr

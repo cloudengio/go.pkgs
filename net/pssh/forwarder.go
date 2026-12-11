@@ -161,5 +161,6 @@ func (f *forwarder) stopAll(ctx context.Context) {
 	}
 	f.conns = nil
 	f.mu.Unlock()
-	f.wg.Wait(ctx)
+	// stopAll reports nothing, so an abandoned wait cannot be reported.
+	_ = f.wg.Wait(ctx)
 }

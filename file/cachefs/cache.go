@@ -109,8 +109,8 @@ func (c *CachingReadFileFS) Stop(ctx context.Context) error {
 	c.closed = true
 	c.mu.Unlock()
 	close(c.stop)
-	c.wg.Wait(ctx)
-	return nil
+	// Reports ctx.Err() if the cleanup goroutine had not finished.
+	return c.wg.Wait(ctx)
 }
 
 func (c *CachingReadFileFS) cleanupLoop(interval time.Duration) {

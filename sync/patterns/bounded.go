@@ -103,7 +103,8 @@ func newFIFO[T any](ctx context.Context, capacity int, notify chan struct{}, opt
 
 func (b *FIFO[T]) Stop(ctx context.Context) {
 	close(b.doneCh)
-	b.wg.Wait(ctx)
+	// Stop reports nothing, so an abandoned wait cannot be reported.
+	_ = b.wg.Wait(ctx)
 }
 
 // push adds v at the tail. Caller must ensure count < size.
