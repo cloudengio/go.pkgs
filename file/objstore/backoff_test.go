@@ -49,6 +49,16 @@ func twoRetries() ratecontrol.Backoff {
 	return ratecontrol.NewExponentialBackoff(time.Nanosecond, 2)
 }
 
+// leasePoll returns a WithLeaseBackoff option that polls at the same rate as
+// DefaultLeaseBackoff but with d as its interval, so that a test waiting on a
+// lease does not wait 50ms at a time.
+func leasePoll(d time.Duration) objstore.LeaseOption {
+	return objstore.WithLeaseBackoff(func() ratecontrol.Backoff {
+		return ratecontrol.NewExponentialBackoff(d, 1,
+			ratecontrol.WithRandomizedDelays(true), ratecontrol.WithUnlimitedRetries(true))
+	})
+}
+
 func set(_ []byte, _ bool) (objstore.UpdateAction, []byte, error) {
 	return objstore.UpdateWrite, []byte("v"), nil
 }
@@ -179,6 +189,88 @@ func TestDefaultBackoffIsUnlimited(t *testing.T) {
 	}
 	if b.Done() {
 		t.Error("DefaultBackoff reported that it is done")
+	}
+}
+
+// DefaultBackoff must rerandomize every delay rather than only the first, so
+// that contenders which draw similar first delays do not then retry in step.
+// The delays themselves cannot be observed through the Backoff interface, so
+// this asserts the implementation that ratecontrol documents as providing
+// them: ratecontrol.WithRandomizedOffset alone would satisfy every other test
+// here whilst leaving the delays after the first in lockstep.
+func TestDefaultBackoffRerandomizesEveryDelay(t *testing.T) {
+	if _, ok := objstore.DefaultBackoff().(*ratecontrol.ExponentialBackoffJitter); !ok {
+		t.Errorf("DefaultBackoff returned %T, want a *ratecontrol.ExponentialBackoffJitter", objstore.DefaultBackoff())
+	}
+}
+
+// Acquire must take its wait from the supplied backoff, and a backoff that
+// limits its own retries must bound the wait and report why it gave up rather
+// than waiting for the context.
+func TestAcquireUsesSuppliedBackoff(t *testing.T) {
+	ctx := t.Context()
+	s := objstore.NewMemory()
+	held, err := objstore.TryAcquire(ctx, s, "lease", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Release(ctx) //nolint:errcheck // the lease is only held to be waited on.
+	backoff, waits := counted(twoRetries)
+	// ctx has no deadline, so only the backoff can end this.
+	_, err = objstore.Acquire(ctx, s, "lease", time.Minute, objstore.WithLeaseBackoff(backoff))
+	if !errors.Is(err, objstore.ErrLeaseHeld) {
+		t.Errorf("Acquire: got %v, want an error wrapping ErrLeaseHeld", err)
+	}
+	if got := waits.Load(); got != 2 {
+		t.Errorf("took %d delays, want 2", got)
+	}
+}
+
+// A nil option, or one whose function returns nil, must select the default,
+// which is unlimited: the wait then ends only with the context.
+func TestNilLeaseBackoffUsesTheDefault(t *testing.T) {
+	ctx := t.Context()
+	for _, tc := range []struct {
+		name   string
+		option objstore.LeaseOption
+	}{
+		{"NoOption", nil},
+		{"NilFunc", objstore.WithLeaseBackoff(nil)},
+		{"NilBackoff", objstore.WithLeaseBackoff(func() ratecontrol.Backoff { return nil })},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := objstore.NewMemory()
+			held, err := objstore.TryAcquire(ctx, s, "lease", time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer held.Release(ctx) //nolint:errcheck // as above.
+			opts := []objstore.LeaseOption{}
+			if tc.option != nil {
+				opts = append(opts, tc.option)
+			}
+			cctx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+			defer cancel()
+			if _, err := objstore.Acquire(cctx, s, "lease", time.Minute, opts...); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("Acquire: got %v, want DeadlineExceeded", err)
+			}
+		})
+	}
+}
+
+// DefaultLeaseBackoff must be unlimited, so that Acquire waits until it holds
+// the lease or its context is done.
+func TestDefaultLeaseBackoffIsUnlimited(t *testing.T) {
+	ctx := t.Context()
+	b := objstore.DefaultLeaseBackoff()
+	for i := range 4 {
+		done, err := b.Wait(ctx, nil)
+		if done || err != nil {
+			t.Fatalf("retry %d: Wait = %v, %v, want false, nil", i, done, err)
+		}
+	}
+	if b.Done() {
+		t.Error("DefaultLeaseBackoff reported that it is done")
 	}
 }
 

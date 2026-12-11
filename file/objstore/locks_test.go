@@ -5,8 +5,11 @@
 package objstore_test
 
 import (
+	"context"
+	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"cloudeng.io/file/localfs"
 	"cloudeng.io/file/objstore"
@@ -172,8 +175,80 @@ func TestPrivateLockFileLocker(t *testing.T) {
 	<-locked
 }
 
-// WithProcessLock names the default explicitly, so it must select the same
-// lock that no option at all does.
+// A file Locker's in-process lock is private by default, so two Lockers over
+// different directories do not serialize on it: their exclusion comes from
+// their own lock files, which are distinct, and nothing is gained by making
+// equal keys in unrelated directories wait for each other.
+func TestFileLockerDefaultLockIsPrivate(t *testing.T) {
+	ctx := t.Context()
+	l1, err := objstore.NewFileLocker(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	l2, err := objstore.NewFileLocker(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock1, err := l1.Lock(ctx, "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Released however this test ends: a lock left held by a failure would
+	// wedge every later test that takes the same lock.
+	defer func() {
+		if err := unlock1(ctx); err != nil {
+			t.Errorf("unlock: %v", err)
+		}
+	}()
+	// Would block, and so fail once the deadline passed, if the two shared the
+	// process-wide lock.
+	withTimeout, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	unlock2, err := l2.Lock(withTimeout, "k")
+	if err != nil {
+		t.Fatalf("second Locker over another directory: %v", err)
+	}
+	if err := unlock2(ctx); err != nil {
+		t.Errorf("unlock: %v", err)
+	}
+}
+
+// WithProcessLock still selects the shared lock for a file Locker, which is
+// observable as exactly the serialization the default avoids.
+func TestFileLockerWithProcessLock(t *testing.T) {
+	ctx := t.Context()
+	l1, err := objstore.NewFileLocker(t.TempDir(), objstore.WithProcessLock())
+	if err != nil {
+		t.Fatal(err)
+	}
+	l2, err := objstore.NewFileLocker(t.TempDir(), objstore.WithProcessLock())
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock1, err := l1.Lock(ctx, "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := unlock1(ctx); err != nil {
+			t.Errorf("unlock: %v", err)
+		}
+	}()
+	withTimeout, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	unlock2, err := l2.Lock(withTimeout, "k")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("second Locker sharing the process lock: got %v, want a deadline: it did not wait for the first", err)
+	}
+	if err == nil {
+		if err := unlock2(ctx); err != nil {
+			t.Errorf("unlock: %v", err)
+		}
+	}
+}
+
+// WithProcessLock names FromObjectFS's default explicitly, so it must select
+// the same lock that no option at all does.
 func TestWithProcessLockIsTheDefault(t *testing.T) {
 	root := localfs.NewRoot(t.TempDir())
 	s1 := objstore.FromObjectFS(root, objstore.WithProcessLock())

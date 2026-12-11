@@ -202,7 +202,7 @@ func TestAcquireExcludes(t *testing.T) {
 	for range 8 {
 		wg.Go(func() {
 			for range 5 {
-				l, err := objstore.Acquire(ctx, s, "lease", time.Minute, objstore.WithLeasePollInterval(time.Millisecond))
+				l, err := objstore.Acquire(ctx, s, "lease", time.Minute, leasePoll(time.Millisecond))
 				if err != nil {
 					t.Error(err)
 					return

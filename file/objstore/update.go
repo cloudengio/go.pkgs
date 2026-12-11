@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"math/rand/v2"
 	"time"
 
 	"cloudeng.io/algo/ratecontrol"
@@ -99,9 +98,10 @@ func WithUpdateBackoff(backoff func() ratecontrol.Backoff) UpdateOption {
 }
 
 // DefaultBackoffInterval and DefaultBackoffSteps configure the backoff
-// returned by DefaultBackoff: an initial delay of DefaultBackoffInterval,
-// doubling on each retry up to DefaultBackoffInterval * 2^(DefaultBackoffSteps-1),
-// ie. 1ms through 32ms, after which every delay is 32ms.
+// returned by DefaultBackoff: each delay is drawn from an interval that
+// doubles on each retry, from DefaultBackoffInterval up to
+// DefaultBackoffInterval * 2^(DefaultBackoffSteps-1), ie. (0, 1ms) through
+// (0, 32ms), after which every delay is drawn from (0, 32ms).
 const (
 	DefaultBackoffInterval = time.Millisecond
 	DefaultBackoffSteps    = 6
@@ -109,9 +109,10 @@ const (
 
 // DefaultBackoff returns the backoff taken between attempts at a conditional
 // write that lost a race, used by Update and Expiring when no other is
-// supplied (see WithUpdateBackoff and WithExpiringBackoff). The first delay is
-// randomized, so that clients that begin contending at the same instant do not
-// retry in lockstep; the delays double from that offset and so stay spread.
+// supplied (see WithUpdateBackoff and WithExpiringBackoff). Every delay is
+// randomized, not just the first, so that clients that begin contending at the
+// same instant neither retry together nor stay in step thereafter: two that
+// happen to draw similar delays are separated again by the next draw.
 //
 // Its retries are unlimited, which leaves terminating the loop entirely to the
 // caller: each operation has its own attempt limit (see DefaultUpdateAttempts
@@ -124,20 +125,22 @@ const (
 // is why the options take a function rather than a value: one instance is made
 // per operation, as ratecontrol's own WithBackoff and Controller.Backoff do.
 func DefaultBackoff() ratecontrol.Backoff {
-	return ratecontrol.NewExponentialBackoffOffset(DefaultBackoffInterval, DefaultBackoffSteps,
+	return ratecontrol.NewExponentialBackoffJitter(DefaultBackoffInterval, DefaultBackoffSteps,
 		ratecontrol.WithUnlimitedRetries(true))
 }
 
-// newBackoff returns an instance of the configured backoff, or of the default
-// if none is configured or the configured function returns nil.
-func newBackoff(fn func() ratecontrol.Backoff) ratecontrol.Backoff {
+// newBackoff returns an instance of the backoff that fn returns, or of dflt if
+// fn is nil or returns nil. Each operation that retries has its own default,
+// since what it is waiting for differs: see DefaultBackoff and
+// DefaultLeaseBackoff.
+func newBackoff(fn func() ratecontrol.Backoff, dflt func() ratecontrol.Backoff) ratecontrol.Backoff {
 	if fn == nil {
-		return DefaultBackoff()
+		return dflt()
 	}
 	if b := fn(); b != nil {
 		return b
 	}
-	return DefaultBackoff()
+	return dflt()
 }
 
 // waitBackoff waits for the next backoff delay. It returns ctx's error if ctx
@@ -213,7 +216,7 @@ func Update(ctx context.Context, s Store, key string, fn UpdateFunc, opts ...Upd
 	for _, apply := range opts {
 		apply(&o)
 	}
-	backoff := newBackoff(o.backoff)
+	backoff := newBackoff(o.backoff, DefaultBackoff)
 	for attempt := 1; ; attempt++ {
 		old, v, err := s.Get(ctx, key)
 		exists := err == nil
@@ -256,24 +259,4 @@ func Update(ctx context.Context, s Store, key string, fn UpdateFunc, opts ...Upd
 // retry cannot drift in how they say the same thing.
 func abandonedError(op, key string, attempts int, err error) error {
 	return fmt.Errorf("objstore: %s of %q abandoned after %d attempts: %w", op, key, attempts, err)
-}
-
-// jitter returns a random duration in [d/2, d] for a positive d, and zero
-// otherwise.
-func jitter(d time.Duration) time.Duration {
-	if d <= 0 {
-		return 0
-	}
-	return d/2 + rand.N(d/2+1) //nolint:gosec // G404: jitter does not need a cryptographic RNG.
-}
-
-func sleep(ctx context.Context, d time.Duration) error {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
 }

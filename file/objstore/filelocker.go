@@ -16,24 +16,19 @@ import (
 )
 
 // FileLockStripes is the number of lock files used by NewFileLocker. Keys are
-// hashed to one of them, so two unrelated keys may share a lock file and so
-// serialize against each other; this bounds the number of lock files that
-// accumulate in a lock directory.
+// hashed to one of them, so two unrelated keys may share a lock file and
+// serialize against each other; this bounds the number of lock files in a lock
+// directory.
 //
-// It is unrelated to the number of stripes in the in-process lock, and must
-// not be derived from it. That count is private to a process and may be
-// chosen per Locker (see WithPrivateLock), whereas this one determines file
-// names on disk and so must be agreed by every process locking over a given
-// directory: two processes that disagree map the same key to different files
-// and both acquire it, which is precisely what ScopeHost rules out. For a
-// 64/128 disagreement that is about half of all keys.
+// It determines file names on disk and so must be agreed by every process
+// locking over a given directory: two that disagree map the same key to
+// different files and both acquire it, which is what [ScopeHost] rules out.
+// Changing it is therefore an on-disk compatibility break, and every program
+// over a directory must be built against the same version of this package.
 //
-// A fixed value is the simplest form of that agreement, and suffices so long
-// as every program over a directory is built against the same version of this
-// package. Changing it is therefore an on-disk compatibility break rather
-// than an implementation detail; making it configurable would mean recording
-// the value in the directory so that later lockers adopt it instead of
-// bringing their own.
+// It is also the floor for the stripe count of a private in-process lock here
+// (see WithPrivateLock): fewer stripes than this make keys with distinct lock
+// files wait for each other, more add no false contention.
 const FileLockStripes = 64
 
 // lockDirPerm is the permission used for a lock directory created by
@@ -65,26 +60,22 @@ type fileLocker struct {
 // keys may map to one lock, and nesting deadlocks whether or not the keys are
 // equal.
 //
-// The lock files carry the exclusion; the process-wide lock (see
-// InitProcessLock) only keeps goroutines of this process from queueing on
-// them. WithPrivateLock therefore does not weaken [ScopeHost], and is the way
-// to stop keys here from contending with equal keys used elsewhere in the
-// process.
+// The lock files provide the exclusion on their own, so no LockOption can
+// weaken [ScopeHost]; opts only choose the in-process lock that keeps
+// goroutines of this process from queueing on a file, which is faster under
+// contention on one key. It is private by default, so keys here do not contend
+// with equal keys used elsewhere in the process.
 func NewFileLocker(dir string, opts ...LockOption) (Locker, error) {
 	if err := os.MkdirAll(dir, lockDirPerm); err != nil {
 		return nil, fmt.Errorf("objstore: file locker: %w", err)
 	}
 	return &fileLocker{
 		dir:   dir,
-		locks: resolveLock(opts),
+		locks: resolveLock(opts, WithPrivateLock(FileLockStripes)),
 	}, nil
 }
 
-// lockFile returns the path of the lock file for key. The hash and modulus are
-// this type's own and are independent of those used by the in-process lock, so
-// two keys sharing a lock file may hold different in-process stripes and meet
-// at the file instead. That costs a system call, never exclusion, since the
-// file lock excludes descriptors of one process as well as of several.
+// lockFile returns the path of the lock file for key.
 func (l *fileLocker) lockFile(key string) string {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(key))

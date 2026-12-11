@@ -45,8 +45,9 @@ const (
 // New returns a Store rooted at root, creating root if necessary. opts select
 // the in-process locking used by the store's objstore.Locker; since the lock
 // files, not the in-process lock, are what give the Store its ScopeHost
-// guarantee, objstore.WithPrivateLock does not weaken it and keeps keys here
-// from contending with equal keys used elsewhere in the process.
+// guarantee, no option weakens it. The default is a private lock, so keys here
+// do not contend with equal keys used elsewhere in the process; see
+// objstore.NewFileLocker.
 func New(root string, opts ...objstore.LockOption) (*Store, error) {
 	if err := os.MkdirAll(root, dirPerm); err != nil {
 		return nil, fmt.Errorf("localstore: %w", err)

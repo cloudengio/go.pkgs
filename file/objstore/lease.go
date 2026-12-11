@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"cloudeng.io/algo/ratecontrol"
 )
 
 var (
@@ -24,17 +26,38 @@ var (
 	ErrLeaseLost = errors.New("objstore: lease lost")
 )
 
-// DefaultLeasePollInterval is the default interval at which Acquire checks
-// whether a held lease has been released or has expired.
+// DefaultLeasePollInterval is the longest interval between the attempts that
+// Acquire makes whilst a lease is held by another owner, ie. the interval that
+// DefaultLeaseBackoff draws each of its delays from.
 const DefaultLeasePollInterval = 50 * time.Millisecond
+
+// DefaultLeaseBackoff returns the backoff used by Acquire when no other is
+// supplied (see WithLeaseBackoff). Each delay is a fresh random duration in
+// (0, DefaultLeasePollInterval), so Acquire polls at a roughly constant rate
+// and clients waiting on one lease do not poll in step.
+//
+// It does not escalate, since the wait is for a holder to release or for its
+// lease to expire rather than for contention to subside: a longer interval
+// would only delay noticing that the lease has become free, and the lease's
+// ttl already bounds the wait. The alternative is worth supplying for a
+// store that is expensive to poll, where the rate matters more than the
+// latency; see WithLeaseBackoff.
+//
+// Its retries are unlimited, so Acquire waits until it holds the lease or ctx
+// is done. A replacement that limits its own retries bounds the wait instead:
+// Acquire then returns the last error it saw rather than waiting on.
+func DefaultLeaseBackoff() ratecontrol.Backoff {
+	return ratecontrol.NewExponentialBackoff(DefaultLeasePollInterval, 1,
+		ratecontrol.WithRandomizedDelays(true), ratecontrol.WithUnlimitedRetries(true))
+}
 
 // maxLeaseAttempts bounds the number of times TryAcquire will retry a
 // conditional write that lost a race with another writer.
 const maxLeaseAttempts = 3
 
 type leaseOptions struct {
-	now  func() time.Time
-	poll time.Duration
+	now     func() time.Time
+	backoff func() ratecontrol.Backoff
 }
 
 // LeaseOption represents an option to TryAcquire and Acquire.
@@ -47,11 +70,18 @@ func WithLeaseClock(now func() time.Time) LeaseOption {
 	}
 }
 
-// WithLeasePollInterval sets the interval at which Acquire checks whether
-// a held lease has become available.
-func WithLeasePollInterval(d time.Duration) LeaseOption {
+// WithLeaseBackoff sets the backoff taken by Acquire between attempts whilst
+// the lease is held by another owner, see DefaultLeaseBackoff for the default
+// and for what is required of a replacement. A nil argument, or one that
+// returns nil, selects the default. It is a function rather than a value
+// because each Acquire takes its own instance.
+//
+// It does not affect the conditional writes within a single attempt: those
+// lose races with other writers rather than waiting for a holder, and back off
+// as DefaultBackoff describes.
+func WithLeaseBackoff(backoff func() ratecontrol.Backoff) LeaseOption {
 	return func(o *leaseOptions) {
-		o.poll = d
+		o.backoff = backoff
 	}
 }
 
@@ -160,9 +190,13 @@ func TryAcquire(ctx context.Context, s Store, key string, ttl time.Duration, opt
 // Acquire is like TryAcquire, but waits until the lease can be acquired or
 // ctx is done: it retries both while the lease is held by another owner and
 // while TryAcquire's conditional writes lose races, and so returns only once
-// the lease is held, ctx is done, or the store fails.
+// the lease is held, ctx is done, or the store fails. The wait between
+// attempts is taken by the backoff, see DefaultLeaseBackoff and
+// WithLeaseBackoff; a backoff that limits its own retries bounds the wait, in
+// which case the last error seen is returned.
 func Acquire(ctx context.Context, s Store, key string, ttl time.Duration, opts ...LeaseOption) (*Lease, error) {
 	o := newLeaseOptions(opts)
+	backoff := newBackoff(o.backoff, DefaultLeaseBackoff)
 	for {
 		l, err := TryAcquire(ctx, s, key, ttl, opts...)
 		// ErrLeaseHeld: wait for the holder. ErrConflict: TryAcquire's
@@ -171,18 +205,21 @@ func Acquire(ctx context.Context, s Store, key string, ttl time.Duration, opts .
 		if err == nil || (!errors.Is(err, ErrLeaseHeld) && !errors.Is(err, ErrConflict)) {
 			return l, err
 		}
-		if err := sleep(ctx, jitter(o.poll)); err != nil {
+		done, werr := waitBackoff(ctx, backoff)
+		if werr != nil {
+			return nil, werr
+		}
+		if done {
 			return nil, err
 		}
 	}
 }
 
 func newLeaseOptions(opts []LeaseOption) leaseOptions {
-	o := leaseOptions{now: time.Now, poll: DefaultLeasePollInterval}
+	o := leaseOptions{now: time.Now}
 	for _, fn := range opts {
 		fn(&o)
 	}
-	o.poll = max(o.poll, 2*time.Millisecond)
 	return o
 }
 

@@ -33,7 +33,7 @@ import (
 func FromObjectFS(ofs ObjectFS, opts ...LockOption) Store {
 	return &objectFSStore{
 		fs:    ofs,
-		locks: resolveLock(opts),
+		locks: resolveLock(opts, WithProcessLock()),
 	}
 }
 
