@@ -26,18 +26,26 @@ func New() *SingleFlight {
 	return &SingleFlight{}
 }
 
+// MaxReissues is the number of times that Do will reissue an invocation that
+// returned a context error belonging to another caller. It bounds the work
+// done on behalf of a caller whose own context is still live but whose fn
+// keeps reporting someone else's cancellation; after the last reissue the
+// result of the final invocation is returned as it stands.
+const MaxReissues = 8
+
 // Do is like singleflight.Group.Do but with different handling of context
 // cancellation. In particular, if a shared invocation returns with a canceled
 // or timed out context, but the caller's context is not canceled,
-// SingleFlight will reissue the invocation.
+// SingleFlight will reissue the invocation, at most MaxReissues times.
 func (g *SingleFlight) Do(ctx context.Context, key string, fn func() (any, error)) (v any, err error, shared bool) { //nolint:revive // ignore error should be last to mirror singleflight.Group.Do signature
-	for {
+	for range MaxReissues + 1 {
 		v, err, shared = g.g.Do(key, fn)
 		if shared && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) && ctx.Err() == nil {
 			continue
 		}
 		return
 	}
+	return
 }
 
 // DoChan is like singleflight.Group.DoChan but with different handling of context
@@ -66,6 +74,8 @@ func (g *SingleFlight) DoChan(ctx context.Context, key string, fn func() (any, e
 	return out
 }
 
+// Forget tells the SingleFlight to forget about key, so that future calls for
+// it share a new invocation rather than the result of the one in flight.
 func (g *SingleFlight) Forget(key string) {
 	g.g.Forget(key)
 }

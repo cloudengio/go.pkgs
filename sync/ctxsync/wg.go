@@ -55,6 +55,9 @@ func (wg *WaitGroup) Go(f func()) {
 				// re-panic without calling Done to keep the crash fatal.
 				panic(x)
 			}
+			// Reached when f returned, and also when f called
+			// runtime.Goexit (as t.Fatal does), which is not a panic and so
+			// must still remove the task.
 			wg.Done()
 		}()
 		f()
@@ -62,17 +65,32 @@ func (wg *WaitGroup) Go(f func()) {
 }
 
 // Wait blocks until the WaitGroup counter reaches zero or the context is
-// canceled, whichever comes first.
-func (wg *WaitGroup) Wait(ctx context.Context) {
+// canceled, whichever comes first. It returns nil if the counter reached zero
+// and ctx.Err() otherwise.
+//
+// The returned error is the only dependable way to tell the two cases apart:
+// a group that completes as its context is canceled leaves ctx.Err() non-nil,
+// so a caller that inspects ctx instead would conclude that the group had not
+// finished.
+func (wg *WaitGroup) Wait(ctx context.Context) error {
 	wg.mu.Lock()
 	if wg.count == 0 {
 		wg.mu.Unlock()
-		return
+		return nil
 	}
 	ch := wg.done
 	wg.mu.Unlock()
 	select {
 	case <-ch:
+		return nil
 	case <-ctx.Done():
+		// Completion and cancellation may both be ready, in which case select
+		// chooses arbitrarily; prefer reporting completion.
+		select {
+		case <-ch:
+			return nil
+		default:
+		}
+		return ctx.Err()
 	}
 }

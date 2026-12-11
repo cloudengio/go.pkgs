@@ -6,7 +6,9 @@ package ctxsync_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -22,10 +24,40 @@ func ExampleWaitGroup() {
 		time.Sleep(time.Second)
 		cancel()
 	}()
-	wg.Wait(ctx)
-	fmt.Println(ctx.Err())
+	fmt.Println(wg.Wait(ctx))
 	// Output:
 	// context canceled
+}
+
+func TestWaitReportsWhichHappened(t *testing.T) {
+	// A group that does not complete reports the context's error.
+	var wg ctxsync.WaitGroup
+	wg.Add(1)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := wg.Wait(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Wait on an incomplete group: got %v, want DeadlineExceeded", err)
+	}
+
+	// A group that completed reports nil even though its context is done,
+	// which a caller inspecting ctx.Err() instead could not tell apart.
+	var wg2 ctxsync.WaitGroup
+	wg2.Add(1)
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	wg2.Done()
+	cancel2()
+	if err := wg2.Wait(ctx2); err != nil {
+		t.Errorf("Wait on a completed group with a canceled context: %v", err)
+	}
+	if ctx2.Err() == nil {
+		t.Fatal("the context was expected to be canceled")
+	}
+
+	// And a group that was never used at all.
+	var wg3 ctxsync.WaitGroup
+	if err := wg3.Wait(ctx2); err != nil {
+		t.Errorf("Wait on an unused group: %v", err)
+	}
 }
 
 func TestWaitGroupInline(t *testing.T) {
@@ -33,9 +65,8 @@ func TestWaitGroupInline(t *testing.T) {
 	wg.Add(1)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	wg.Wait(ctx)
-	if got, want := ctx.Err().Error(), "context canceled"; got != want {
-		t.Errorf("got %v, want %v", got, want)
+	if err := wg.Wait(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("got %v, want context.Canceled", err)
 	}
 }
 
@@ -48,13 +79,17 @@ func TestWaitGroup(t *testing.T) {
 		out = "done"
 		wg.Done()
 	}()
-	wg.Wait(ctx)
+	if err := wg.Wait(ctx); err != nil {
+		t.Errorf("Wait on a completed group: %v", err)
+	}
 	if got, want := out, "done"; got != want {
 		t.Errorf("got %v, want %v", got, want)
 	}
 	cancel()
 	wg.Add(1)
-	wg.Wait(ctx)
+	if err := wg.Wait(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("got %v, want context.Canceled", err)
+	}
 	// The test will timeout if we never get here.
 }
 
@@ -75,7 +110,9 @@ func TestWaitGroup_ConcurrentAddDone(t *testing.T) {
 	}
 	go func() {
 		close(waitStarted)
-		wg.Wait(t.Context())
+		if err := wg.Wait(t.Context()); err != nil {
+			t.Error(err)
+		}
 		close(waitReturned)
 	}()
 	<-waitStarted
@@ -94,7 +131,9 @@ func TestWaitGroup_CancelRacesWithCompletion(t *testing.T) {
 		wg.Add(1)
 		go cancel()
 		go wg.Done()
-		wg.Wait(ctx)
+		// Either outcome is correct here: the point is that Wait returns and
+		// does not race, not which of the two won.
+		_ = wg.Wait(ctx)
 		cancel() // no-op if already cancelled; satisfies gosec G118
 	}
 }
@@ -111,7 +150,9 @@ func TestWaitGroup_MultipleConcurrentWaiters(t *testing.T) {
 	for range waiters {
 		go func() {
 			defer stdWG.Done()
-			wg.Wait(t.Context())
+			if err := wg.Wait(t.Context()); err != nil {
+				t.Error(err)
+			}
 		}()
 	}
 	wg.Done()
@@ -127,14 +168,18 @@ func TestWaitGroup_CancelledWaitDoneCleanup(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel() // pre-cancel so Wait returns immediately
-	wg.Wait(ctx)
+	if err := wg.Wait(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("got %v, want context.Canceled", err)
+	}
 
 	wg.Done() // must not race with a concurrent Add or a subsequent Wait
 
 	// Immediate reuse must work correctly.
 	wg.Add(1)
 	go wg.Done()
-	wg.Wait(t.Context())
+	if err := wg.Wait(t.Context()); err != nil {
+		t.Errorf("Wait after reuse: %v", err)
+	}
 }
 
 // TestWaitGroup_CancelWhileManyGoroutinesRunning cancels the context while n
@@ -161,13 +206,15 @@ func TestWaitGroup_CancelWhileManyGoroutinesRunning(t *testing.T) {
 	}
 	barrier.Wait() // all goroutines are running
 	cancel()       // cancel while they are still waiting
-	wg.Wait(ctx)   // returns due to cancellation, not completion
-	if ctx.Err() == nil {
-		t.Fatal("Wait should have returned due to context cancellation")
+	// Wait returns due to cancellation, not completion, and says so.
+	if err := wg.Wait(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want context.Canceled", err)
 	}
 	close(start)   // release goroutines
 	tracker.Wait() // all goroutines should finish cleanly
-	wg.Wait(t.Context())
+	if err := wg.Wait(t.Context()); err != nil {
+		t.Errorf("Wait after the goroutines finished: %v", err)
+	}
 }
 
 // TestWaitGroup_Go verifies that Go starts the function in a goroutine and
@@ -184,7 +231,9 @@ func TestWaitGroup_Go(t *testing.T) {
 			mu.Unlock()
 		})
 	}
-	wg.Wait(t.Context())
+	if err := wg.Wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	if got, want := len(results), n; got != want {
 		t.Errorf("got %d results, want %d", got, want)
 	}
@@ -198,6 +247,21 @@ func TestWaitGroup_RapidCycles(t *testing.T) {
 	for range iterations {
 		wg.Add(1)
 		go wg.Done()
-		wg.Wait(t.Context())
+		if err := wg.Wait(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A function passed to Go that calls runtime.Goexit, as t.Fatal and t.FailNow
+// do, has not panicked, so its task must still be removed: the recover in Go
+// distinguishes the two, and Wait would otherwise block forever.
+func TestWaitGroup_GoWithGoexit(t *testing.T) {
+	var wg ctxsync.WaitGroup
+	wg.Go(func() { runtime.Goexit() })
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := wg.Wait(ctx); err != nil {
+		t.Errorf("Wait after runtime.Goexit: %v", err)
 	}
 }

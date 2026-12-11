@@ -88,3 +88,23 @@ func TestKeyedMutexContext(t *testing.T) {
 	}
 	again()
 }
+
+// A KeyedMutex is not a singleton of its own: the zero value allocates
+// nothing and reports that, leaving it to users to create and share one.
+func TestKeyedMutexUninitialized(t *testing.T) {
+	var k ctxsync.KeyedMutex
+	unlock, err := k.Lock(context.Background(), "key")
+	if !errors.Is(err, ctxsync.ErrUninitialized) {
+		t.Errorf("got %v, want ErrUninitialized", err)
+	}
+	if unlock != nil {
+		t.Error("Lock returned an unlock function with an error")
+	}
+	// The misuse is reported whatever the context's state, rather than being
+	// masked by a context that happens to be done.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := k.Lock(ctx, "key"); !errors.Is(err, ctxsync.ErrUninitialized) {
+		t.Errorf("with a canceled context: got %v, want ErrUninitialized", err)
+	}
+}

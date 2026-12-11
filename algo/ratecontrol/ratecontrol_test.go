@@ -383,7 +383,7 @@ func TestStop(t *testing.T) {
 			c2.Stop()
 		})
 	}
-	wg.Wait(ctx)
+	_ = wg.Wait(ctx)
 
 	// Test with no tickers initialized
 	c3 := ratecontrol.New()
