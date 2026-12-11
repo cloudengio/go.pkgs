@@ -329,7 +329,7 @@ func TestNoBackoff(t *testing.T) {
 }
 
 func TestBackoffJitter(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	const steps = 4
 	bo := ratecontrol.NewExponentialBackoffJitter(time.Millisecond, steps)
 	for i := range steps {
@@ -359,5 +359,4 @@ func TestBackoffJitter(t *testing.T) {
 	if _, ok := <-bo.Next(); ok || !bo.Done() {
 		t.Error("expected the backoff to be done")
 	}
-
 }

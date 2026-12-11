@@ -291,7 +291,7 @@ type ExponentialBackoffJitter struct {
 	*ExponentialBackoff
 }
 
-// NewExponentialBackoffJitter returns a instance of ExponentialBackoffJitter,
+// NewExponentialBackoffJitter returns an instance of ExponentialBackoffJitter,
 // ie. NewExponentialBackoff with WithRandomizedDelays(true) applied ahead of
 // any options supplied here; since later options win, an explicit
 // WithRandomizedDelays(false) overrides it.
