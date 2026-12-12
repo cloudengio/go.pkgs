@@ -15,8 +15,32 @@ template/environment argument expansion.
 ```go
 const DefaultWaitDelay = 5 * time.Second
 ```
-DefaultWaitDelay is the default time that OSExecutor waits, after its
+DefaultWaitDelay is the default time that ProcessRunner waits, after its
 context is done, for a command's output to be closed before giving up on it.
+
+
+
+## Variables
+### Sh, Cmd, PowerShell
+```go
+// Sh runs scripts via "sh -c".
+Sh = ShellPath("sh", "-c")
+// Cmd runs scripts via "cmd.exe /C".
+Cmd = ShellPath("cmd.exe", "/C")
+// PowerShell runs scripts via "powershell.exe -Command".
+PowerShell = ShellPath("powershell.exe", "-NoProfile", "-NonInteractive", "-Command")
+
+```
+The shells provided by this package. They are plain data and so can be used,
+and tested, on any operating system.
+
+### ErrDenied
+```go
+ErrDenied = errors.New("command denied")
+
+```
+ErrDenied is wrapped by the errors of a ProcessStarter or Checker that
+refused to run a command, to distinguish a refusal from a failed command.
 
 
 
@@ -152,7 +176,8 @@ RunSpec executes a fully configured Spec if no prior step has failed.
 ```go
 func (c *Chain) Shell(ctx context.Context, script string, opts ...SpecOption) *Chain
 ```
-Shell executes script via "sh -c" if no prior step has failed.
+Shell executes script via the ProcessRunner's Shell (by default "sh -c") if
+no prior step has failed.
 
 
 ```go
@@ -169,6 +194,15 @@ func (c *Chain) When(cond bool, fn func(c *Chain)) *Chain
 When runs fn(c) if cond is true and no prior step has failed.
 
 
+
+
+### Type Checker
+```go
+type Checker interface {
+	Check(ctx context.Context, argv, env []string) (allowed bool, reason string)
+}
+```
+Checker decides whether a command may run, without running it.
 
 
 ### Type CommandConfig
@@ -259,7 +293,7 @@ DryRunExecutor records commands without executing them.
 ### Functions
 
 ```go
-func NewDryRunExecutor(announce func(Spec)) *DryRunExecutor
+func NewDryRunExecutor(announce func(Spec), opts ...DryRunOption) *DryRunExecutor
 ```
 NewDryRunExecutor returns an Executor that announces each Spec (if announce
 is non-nil) without spawning a process.
@@ -269,9 +303,33 @@ is non-nil) without spawning a process.
 ### Methods
 
 ```go
-func (d *DryRunExecutor) Exec(_ context.Context, spec Spec) (Result, error)
+func (d *DryRunExecutor) Exec(ctx context.Context, spec Spec) (Result, error)
 ```
 Exec implements Executor for dry-run mode.
+
+
+
+
+### Type DryRunOption
+```go
+type DryRunOption func(*DryRunExecutor)
+```
+DryRunOption configures a DryRunExecutor.
+
+### Functions
+
+```go
+func WithChecker(c Checker) DryRunOption
+```
+WithChecker makes a DryRunExecutor refuse, with an error wrapping ErrDenied,
+the commands that c does not allow.
+
+
+```go
+func WithDryRunShell(s Shell) DryRunOption
+```
+WithDryRunShell sets the Shell used to form the argv that is checked and
+recorded for a shell Spec. The default is DefaultShell.
 
 
 
@@ -372,66 +430,6 @@ WithTemplateVars sets the data passed to text/template execution.
 
 
 
-### Type OSExecutor
-```go
-type OSExecutor struct {
-	// contains filtered or unexported fields
-}
-```
-OSExecutor executes commands via os/exec.
-
-### Functions
-
-```go
-func NewOSExecutor(opts ...OSExecutorOption) *OSExecutor
-```
-NewOSExecutor returns an Executor that runs commands as OS processes.
-
-
-
-### Methods
-
-```go
-func (e *OSExecutor) Exec(ctx context.Context, spec Spec) (Result, error)
-```
-Exec runs spec using os/exec.CommandContext.
-
-
-
-
-### Type OSExecutorOption
-```go
-type OSExecutorOption func(*OSExecutor)
-```
-OSExecutorOption configures an OSExecutor.
-
-### Functions
-
-```go
-func WithDefaultStderr(w io.Writer) OSExecutorOption
-```
-WithDefaultStderr sets a default live stderr writer used when Spec.Stderr is
-nil.
-
-
-```go
-func WithDefaultStdout(w io.Writer) OSExecutorOption
-```
-WithDefaultStdout sets a default live stdout writer used when Spec.Stdout is
-nil.
-
-
-```go
-func WithWaitDelay(d time.Duration) OSExecutorOption
-```
-WithWaitDelay sets how long an OSExecutor waits, once the context is done
-and the command has been killed, for processes that it started to close its
-output before returning anyway. The default is DefaultWaitDelay; zero or
-less waits indefinitely.
-
-
-
-
 ### Type Option
 ```go
 type Option func(*options)
@@ -464,7 +462,7 @@ Chain.
 func WithExecutor(e Executor) Option
 ```
 WithExecutor sets the Executor used to run commands. Defaults to
-NewOSExecutor().
+NewProcessRunner().
 
 
 ```go
@@ -515,12 +513,120 @@ writer.
 
 
 
+### Type ProcessRunner
+```go
+type ProcessRunner struct {
+	// contains filtered or unexported fields
+}
+```
+ProcessRunner executes commands as child processes via os/exec.
+
+### Functions
+
+```go
+func NewProcessRunner(opts ...ProcessRunnerOption) *ProcessRunner
+```
+NewProcessRunner returns an Executor that runs commands as child processes.
+
+
+
+### Methods
+
+```go
+func (e *ProcessRunner) Exec(ctx context.Context, spec Spec) (Result, error)
+```
+Exec runs spec, via the configured Shell if it is a shell Spec.
+
+
+
+
+### Type ProcessRunnerOption
+```go
+type ProcessRunnerOption func(*ProcessRunner)
+```
+ProcessRunnerOption configures a ProcessRunner.
+
+### Functions
+
+```go
+func WithDefaultStderr(w io.Writer) ProcessRunnerOption
+```
+WithDefaultStderr sets a default live stderr writer used when Spec.Stderr is
+nil.
+
+
+```go
+func WithDefaultStdout(w io.Writer) ProcessRunnerOption
+```
+WithDefaultStdout sets a default live stdout writer used when Spec.Stdout is
+nil.
+
+
+```go
+func WithProcessStarter(s ProcessStarter) ProcessRunnerOption
+```
+WithProcessStarter sets the ProcessStarter that starts each command.
+The default starts it unchanged.
+
+
+```go
+func WithShell(s Shell) ProcessRunnerOption
+```
+WithShell sets the Shell used to run a Spec with Shell set. The default is
+DefaultShell.
+
+
+```go
+func WithWaitDelay(d time.Duration) ProcessRunnerOption
+```
+WithWaitDelay sets how long a ProcessRunner waits, once the context is
+done and the command has been killed, for processes that it started to
+close its output before returning anyway. The default is DefaultWaitDelay;
+zero or less waits indefinitely.
+
+
+
+
+### Type ProcessStarter
+```go
+type ProcessStarter interface {
+	Start(ctx context.Context, cmd *exec.Cmd) (finish func(), err error)
+}
+```
+ProcessStarter starts cmd, which a ProcessRunner has fully resolved:
+Path, Args, Dir, the complete intended Env and stdio. It may rewrite cmd
+first or refuse to start it by returning an error that wraps ErrDenied.
+It must have started cmd if it returns a nil error. Cmd.Env is the input to
+any environment filtering that it applies, and it may replace it.
+
+A non-nil finish is called once the process has exited, to release anything
+that the starter set up for it. It is not called if err is non-nil.
+
+
+### Type ProcessStarterFunc
+```go
+type ProcessStarterFunc func(ctx context.Context, cmd *exec.Cmd) (finish func(), err error)
+```
+ProcessStarterFunc is an adapter to allow the use of ordinary functions as
+ProcessStarters.
+
+### Methods
+
+```go
+func (f ProcessStarterFunc) Start(ctx context.Context, cmd *exec.Cmd) (func(), error)
+```
+Start calls f(ctx, cmd).
+
+
+
+
 ### Type Result
 ```go
 type Result struct {
 	Spec     Spec
 	Stdout   []byte
 	Stderr   []byte
+	Argv     []string // the command line that was run, after any Shell is applied
 	Err      error
 	Duration time.Duration
 }
@@ -578,6 +684,74 @@ TotalDuration returns the sum of all step durations in rs.
 
 
 
+### Type Shell
+```go
+type Shell interface {
+	Argv(script string) []string
+}
+```
+Shell turns a script into the argv that runs it. It is used for a Spec with
+Shell set, and is the only part of command execution that differs between
+operating systems. It uses only standard types so that it can be satisfied
+by types in packages that do not import this one.
+
+### Functions
+
+```go
+func DefaultShell() Shell
+```
+DefaultShell returns the shell used when none is configured: PowerShell on
+Windows and Sh elsewhere.
+
+
+
+
+### Type ShellCommand
+```go
+type ShellCommand struct {
+	Path  string
+	Flags []string
+}
+```
+ShellCommand is a Shell that runs a script as the last argument to the
+executable Path, after Flags.
+
+### Functions
+
+```go
+func ShellPath(path string, flags ...string) ShellCommand
+```
+ShellPath returns a ShellCommand that runs path with flags followed by the
+script, for example ShellPath("bash", "-euo", "pipefail", "-c").
+
+
+
+### Methods
+
+```go
+func (s ShellCommand) Argv(script string) []string
+```
+Argv implements Shell.
+
+
+
+
+### Type ShellFunc
+```go
+type ShellFunc func(script string) []string
+```
+ShellFunc is an adapter to allow the use of ordinary functions as Shells.
+
+### Methods
+
+```go
+func (f ShellFunc) Argv(script string) []string
+```
+Argv calls f(script).
+
+
+
+
 ### Type Spec
 ```go
 type Spec struct {
@@ -588,7 +762,7 @@ type Spec struct {
 	Stdin  []byte    // optional standard input
 	Stdout io.Writer // optional live stdout writer (stdout is always captured in Result)
 	Stderr io.Writer // optional live stderr writer (stderr is always captured in Result)
-	Shell  bool      // if true, runs Name as a shell script via "sh -c"
+	Shell  bool      // if true, runs Name as a shell script via the Shell in use
 }
 ```
 Spec describes a single command invocation.
@@ -599,7 +773,8 @@ Spec describes a single command invocation.
 func (s Spec) CommandLine() string
 ```
 CommandLine returns a human-readable rendering of the command and its
-arguments, as run by "sh -c" for a shell Spec.
+arguments, as run by DefaultShell for a shell Spec. Result.Argv is what was
+actually run.
 
 
 
@@ -627,7 +802,7 @@ WithSpecEnv appends KEY=VALUE entries to the environment for a single Spec.
 ```go
 func WithSpecShell(shell bool) SpecOption
 ```
-WithSpecShell runs Spec.Name via "sh -c".
+WithSpecShell runs Spec.Name as a script via the Shell in use.
 
 
 ```go

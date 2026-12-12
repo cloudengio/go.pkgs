@@ -36,7 +36,7 @@ type options struct {
 // Option configures a Chain.
 type Option func(*options)
 
-// WithExecutor sets the Executor used to run commands. Defaults to NewOSExecutor().
+// WithExecutor sets the Executor used to run commands. Defaults to NewProcessRunner().
 func WithExecutor(e Executor) Option {
 	return func(o *options) { o.executor = e }
 }
@@ -108,14 +108,14 @@ type Chain struct {
 // New creates a new Chain with the supplied options.
 func New(opts ...Option) *Chain {
 	o := options{
-		executor: NewOSExecutor(),
+		executor: NewProcessRunner(),
 		output:   os.Stderr,
 	}
 	for _, opt := range opts {
 		opt(&o)
 	}
 	if o.executor == nil {
-		o.executor = NewOSExecutor()
+		o.executor = NewProcessRunner()
 	}
 	if o.output == nil {
 		o.output = os.Stderr
@@ -137,7 +137,7 @@ func (c *Chain) Pipe(ctx context.Context, name string, args ...string) *Chain {
 	})
 }
 
-// Shell executes script via "sh -c" if no prior step has failed.
+// Shell executes script via the ProcessRunner's Shell (by default "sh -c") if no prior step has failed.
 func (c *Chain) Shell(ctx context.Context, script string, opts ...SpecOption) *Chain {
 	spec := Spec{
 		Name:  script,
