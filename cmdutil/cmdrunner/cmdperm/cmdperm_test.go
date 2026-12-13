@@ -25,14 +25,14 @@ permissions:
     - env_set('MODE=sandboxed')
 deny:
   - name: no-rm
-    match: '^rm\b'
+    match: '^\S*/rm\b'
 allow:
   - name: echo
-    match: '^echo\b'
+    match: '^\S*/echo\b'
     permissions:
       - use('clean')
   - name: make
-    match: '^sh -c make( .*)?$'
+    match: '^\S*/sh -c make( .*)?$'
     permissions:
       - use('clean')
 `
@@ -102,5 +102,34 @@ func TestDryRunWithPolicy(t *testing.T) {
 	_, err := dry.Exec(t.Context(), cmdrunner.Spec{Name: "rm"})
 	if !errors.Is(err, cmdrunner.ErrDenied) || !strings.Contains(err.Error(), "no-rm") {
 		t.Errorf("got %v", err)
+	}
+}
+
+// A rule written for a program's path must apply however the command names it.
+func TestResolvedProgram(t *testing.T) {
+	echo, err := exec.LookPath("echo")
+	if err != nil {
+		t.Skip(err)
+	}
+	cfg, err := permissions.ParseYAML([]byte("deny:\n  - name: no-echo\n    match: '^" + echo + "\\b'\nallow:\n  - name: any\n    match: '.*'\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol, err := cfg.Compile(t.Context(), permissions.DefaultRegistry(), permissions.UnsupportedFuncs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := cmdperm.New(pol)
+	r := cmdrunner.NewProcessRunner(cmdrunner.WithProcessStarter(p.Starter(nil)))
+	for _, name := range []string{echo, "echo"} {
+		if _, err := r.Exec(t.Context(), cmdrunner.Spec{Name: name, Args: []string{"hi"}}); !errors.Is(err, cmdrunner.ErrDenied) {
+			t.Errorf("%v: got %v, want ErrDenied", name, err)
+		}
+		if ok, _ := p.Check(t.Context(), []string{name, "hi"}, nil); ok {
+			t.Errorf("%v: Check allowed a denied program", name)
+		}
+	}
+	if ok, reason := p.Check(t.Context(), []string{"no-such-program-xyz"}, nil); ok {
+		t.Errorf("an unresolvable command was allowed (%v)", reason)
 	}
 }

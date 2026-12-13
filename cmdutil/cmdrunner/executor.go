@@ -203,10 +203,12 @@ var ErrDenied = errors.New("command denied")
 // Args, Dir, the complete intended Env and stdio. It may rewrite cmd first or
 // refuse to start it by returning an error that wraps ErrDenied. It must have
 // started cmd if it returns a nil error. Cmd.Env is the input to any
-// environment filtering that it applies, and it may replace it.
+// environment filtering that it applies, and it may replace it. Cmd.Path is
+// the resolved program, which is what a policy should be matched against
+// rather than Cmd.Args[0], which may be a bare name.
 //
-// A non-nil finish is called once the process has exited, to release anything
-// that the starter set up for it. It is not called if err is non-nil.
+// A non-nil finish is called once the process has exited, or immediately if
+// err is non-nil, to release anything that the starter set up for it.
 type ProcessStarter interface {
 	Start(ctx context.Context, cmd *exec.Cmd) (finish func(), err error)
 }
@@ -274,9 +276,9 @@ func (e *ProcessRunner) Exec(ctx context.Context, spec Spec) (Result, error) {
 	finish, err := e.starter.Start(ctx, cmd)
 	if err == nil {
 		err = cmd.Wait()
-		if finish != nil {
-			finish()
-		}
+	}
+	if finish != nil {
+		finish()
 	}
 	dur := time.Since(start)
 	if err != nil {
@@ -320,7 +322,9 @@ func teeWriter(buf *bytes.Buffer, primary, fallback io.Writer) io.Writer {
 	return io.MultiWriter(buf, w)
 }
 
-// Checker decides whether a command may run, without running it.
+// Checker decides whether a command may run, without running it. argv[0] is
+// as the Spec gave it, which may be a bare name, so an implementation must
+// resolve it to the program that would run before matching it.
 type Checker interface {
 	Check(ctx context.Context, argv, env []string) (allowed bool, reason string)
 }

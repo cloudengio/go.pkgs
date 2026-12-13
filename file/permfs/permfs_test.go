@@ -5,6 +5,7 @@
 package permfs_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -135,4 +136,35 @@ func TestReadWriteFileFS(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(dir, "ok")); string(b) != "ok" {
 		t.Errorf("a denied write modified the file: %q", b)
 	}
+}
+
+// fakeFS is a ReadFileFS whose names are not local paths.
+type fakeFS struct{}
+
+func (fakeFS) ReadFile(name string) ([]byte, error) { return []byte(name), nil }
+func (fakeFS) ReadFileCtx(_ context.Context, name string) ([]byte, error) {
+	return []byte(name), nil
+}
+
+func TestNonLocalPaths(t *testing.T) {
+	// /var is a link on macOS; a non-local name must not be resolved through it.
+	cfg, err := permissions.ParseYAML([]byte("allow:\n  - name: app\n    match: '^app$'\n    permissions:\n      - \"read_glob('/var/**')\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol, err := cfg.Compile(t.Context(), permissions.DefaultRegistry(), permissions.AccessFuncs(),
+		permissions.UnsupportedFuncs(permissions.GroupAction, permissions.GroupSignal))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec, err := pol.CheckAction(t.Context(), []string{"app"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := permfs.NewReadFileFS(fakeFS{}, permissions.NewAccess(dec.Allow(), dec.Deny()), permfs.WithLocal(false))
+	if _, err := r.ReadFile("/var/foo"); err != nil {
+		t.Errorf("got %v", err)
+	}
+	_, err = r.ReadFile("/etc/foo")
+	denied(t, "outside", err)
 }

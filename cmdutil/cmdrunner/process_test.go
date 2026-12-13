@@ -7,6 +7,7 @@ package cmdrunner_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"runtime"
 	"slices"
@@ -22,7 +23,7 @@ func TestShells(t *testing.T) {
 		want []string
 	}{
 		{cmdrunner.Sh, []string{"sh", "-c", "a b"}},
-		{cmdrunner.Cmd, []string{"cmd.exe", "/C", "a b"}},
+		{cmdrunner.CmdExe, []string{"cmd.exe", "/C", "a b"}},
 		{cmdrunner.PowerShell, []string{"powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "a b"}},
 		{cmdrunner.ShellPath("bash", "-euo", "pipefail", "-c"), []string{"bash", "-euo", "pipefail", "-c", "a b"}},
 		{cmdrunner.ShellFunc(func(s string) []string { return []string{"x", s} }), []string{"x", "a b"}},
@@ -83,7 +84,7 @@ func TestProcessStarterRewrites(t *testing.T) {
 
 func TestProcessStarterDenied(t *testing.T) {
 	starter := cmdrunner.ProcessStarterFunc(func(context.Context, *exec.Cmd) (func(), error) {
-		return nil, errors.Join(cmdrunner.ErrDenied, errors.New("nope"))
+		return nil, fmt.Errorf("%w: nope", cmdrunner.ErrDenied)
 	})
 	r := cmdrunner.NewProcessRunner(cmdrunner.WithProcessStarter(starter))
 	c := cmdrunner.New(cmdrunner.WithExecutor(r)).
@@ -140,5 +141,30 @@ func TestProcessStarterFinish(t *testing.T) {
 	}
 	if finished != 2 {
 		t.Errorf("finish called %v times, want 2", finished)
+	}
+}
+
+func TestShellReturningNothing(t *testing.T) {
+	r := cmdrunner.NewProcessRunner(cmdrunner.WithShell(cmdrunner.ShellFunc(func(string) []string { return nil })))
+	if _, err := r.Exec(t.Context(), cmdrunner.Spec{Name: "x", Shell: true}); err == nil {
+		t.Error("expected an error")
+	}
+	dry := cmdrunner.NewDryRunExecutor(nil, cmdrunner.WithDryRunShell(cmdrunner.ShellFunc(func(string) []string { return nil })))
+	if _, err := dry.Exec(t.Context(), cmdrunner.Spec{Name: "x", Shell: true}); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestProcessStarterFinishOnError(t *testing.T) {
+	finished := 0
+	starter := cmdrunner.ProcessStarterFunc(func(context.Context, *exec.Cmd) (func(), error) {
+		return func() { finished++ }, cmdrunner.ErrDenied
+	})
+	r := cmdrunner.NewProcessRunner(cmdrunner.WithProcessStarter(starter))
+	if _, err := r.Exec(t.Context(), cmdrunner.Spec{Name: "echo"}); !errors.Is(err, cmdrunner.ErrDenied) {
+		t.Errorf("got %v", err)
+	}
+	if finished != 1 {
+		t.Errorf("finish called %v times, want 1", finished)
 	}
 }

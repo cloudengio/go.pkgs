@@ -129,3 +129,22 @@ func TestAccessNothingGranted(t *testing.T) {
 		t.Errorf("got %v", err)
 	}
 }
+
+func TestAccessCheckPath(t *testing.T) {
+	a := newAccess(t, `
+allow:
+  - name: app
+    match: '^app$'
+    permissions:
+      - "read_glob('/var/**')"
+      - "!read_glob('/var/secret')"
+`)
+	for p, ok := range map[string]bool{
+		"/var/a": true, "var/a": true, "/var/x/../a": true, "/var/secret": false, "var/x/../secret": false, "/etc/a": false,
+	} {
+		err := a.CheckPath(permissions.FileRequest{Op: permissions.KindFileRead, Path: p})
+		if (err == nil) != ok {
+			t.Errorf("%v: got %v, want allowed=%v", p, err, ok)
+		}
+	}
+}

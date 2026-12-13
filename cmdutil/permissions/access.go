@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 )
@@ -47,7 +48,7 @@ func (r *fileRule) Args(args ...string) error {
 	if len(args) == 0 {
 		return fmt.Errorf("%v: requires at least one pattern", r.fn)
 	}
-	r.pats = r.pats[:0]
+	r.pats = make([]FileRegex, 0, len(args))
 	for _, a := range args {
 		p, err := ParseFileRegex(a)
 		if err != nil {
@@ -73,7 +74,7 @@ func (r *netRule) Args(args ...string) error {
 	if len(args) == 0 {
 		return fmt.Errorf("%v: requires at least one target", FuncNetConnect)
 	}
-	r.targets = r.targets[:0]
+	r.targets = make([]NetTarget, 0, len(args))
 	for _, a := range args {
 		t, err := ParseNetTarget(a)
 		if err != nil {
@@ -113,6 +114,10 @@ func AccessFuncs() *Registry {
 // permissions of one decision. A request is allowed if some allow permission
 // matches it and no deny permission does, so what is not granted is denied.
 // It is safe for concurrent use.
+//
+// Access answers a question; it does not stop a path being replaced by a link
+// between the answer and the access that follows it. Confining a process that
+// is hostile needs an operating system sandbox as well.
 type Access struct {
 	allow, deny []Permission
 }
@@ -132,13 +137,29 @@ func NewAccess(allow, deny []Permission) *Access {
 // rule must match the resolved path, so a link cannot be used to reach a
 // location that is not granted. Patterns should therefore name resolved
 // paths. A path that does not exist yet is resolved through its parent.
+// Patterns are matched against slash separated paths, so C:\x is matched as
+// C:/x on Windows.
 func (a *Access) CheckFile(req FileRequest) error {
 	paths, err := requestPaths(req.Path)
 	if err != nil {
 		return denied(req.Op, req.Path, err.Error())
 	}
+	return a.checkPaths(req, paths)
+}
+
+// CheckPath is like CheckFile for a path that is not on the local file system,
+// such as an object store key. The path is cleaned but not made absolute or
+// resolved, and is matched as the slash separated, rooted name it is.
+func (a *Access) CheckPath(req FileRequest) error {
+	return a.checkPaths(req, []string{path.Clean("/" + req.Path)})
+}
+
+// checkPaths evaluates req against paths, which are the forms of req.Path to
+// match: a deny rule matching any of them denies, and an allow rule must match
+// the last.
+func (a *Access) checkPaths(req FileRequest, paths []string) error {
 	match := func(perms []Permission, p string) bool {
-		r := FileRequest{Op: req.Op, Path: p}
+		r := FileRequest{Op: req.Op, Path: filepath.ToSlash(p)}
 		return slices.ContainsFunc(perms, func(perm Permission) bool {
 			m, ok := perm.(FileMatcher)
 			return ok && m.MatchesFile(r)

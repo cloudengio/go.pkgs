@@ -6,7 +6,7 @@ package cmdrunner
 
 import "runtime"
 
-// Shell turns a script into the argv that runs it. It is used for a Spec
+// Shell turns a script into the argv that runs it, which must not be empty. It is used for a Spec
 // with Shell set, and is the only part of command execution that differs
 // between operating systems. It uses only standard types so that it can be
 // satisfied by types in packages that do not import this one.
@@ -46,8 +46,8 @@ func (s ShellCommand) Argv(script string) []string {
 var (
 	// Sh runs scripts via "sh -c".
 	Sh = ShellPath("sh", "-c")
-	// Cmd runs scripts via "cmd.exe /C".
-	Cmd = ShellPath("cmd.exe", "/C")
+	// CmdExe runs scripts via "cmd.exe /C".
+	CmdExe = ShellPath("cmd.exe", "/C")
 	// PowerShell runs scripts via "powershell.exe -Command".
 	PowerShell = ShellPath("powershell.exe", "-NoProfile", "-NonInteractive", "-Command")
 )
@@ -72,5 +72,9 @@ func (s Spec) argv(shell Shell) []string {
 	if shell == nil {
 		shell = DefaultShell()
 	}
-	return shell.Argv(s.Name)
+	if argv := shell.Argv(s.Name); len(argv) > 0 {
+		return argv
+	}
+	// A Shell that returns nothing runs nothing: exec reports "no command".
+	return []string{""}
 }

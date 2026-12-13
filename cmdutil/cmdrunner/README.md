@@ -21,12 +21,12 @@ context is done, for a command's output to be closed before giving up on it.
 
 
 ## Variables
-### Sh, Cmd, PowerShell
+### Sh, CmdExe, PowerShell
 ```go
 // Sh runs scripts via "sh -c".
 Sh = ShellPath("sh", "-c")
-// Cmd runs scripts via "cmd.exe /C".
-Cmd = ShellPath("cmd.exe", "/C")
+// CmdExe runs scripts via "cmd.exe /C".
+CmdExe = ShellPath("cmd.exe", "/C")
 // PowerShell runs scripts via "powershell.exe -Command".
 PowerShell = ShellPath("powershell.exe", "-NoProfile", "-NonInteractive", "-Command")
 
@@ -202,7 +202,9 @@ type Checker interface {
 	Check(ctx context.Context, argv, env []string) (allowed bool, reason string)
 }
 ```
-Checker decides whether a command may run, without running it.
+Checker decides whether a command may run, without running it. argv[0] is
+as the Spec gave it, which may be a bare name, so an implementation must
+resolve it to the program that would run before matching it.
 
 
 ### Type CommandConfig
@@ -597,10 +599,12 @@ ProcessStarter starts cmd, which a ProcessRunner has fully resolved:
 Path, Args, Dir, the complete intended Env and stdio. It may rewrite cmd
 first or refuse to start it by returning an error that wraps ErrDenied.
 It must have started cmd if it returns a nil error. Cmd.Env is the input to
-any environment filtering that it applies, and it may replace it.
+any environment filtering that it applies, and it may replace it. Cmd.Path
+is the resolved program, which is what a policy should be matched against
+rather than Cmd.Args[0], which may be a bare name.
 
-A non-nil finish is called once the process has exited, to release anything
-that the starter set up for it. It is not called if err is non-nil.
+A non-nil finish is called once the process has exited, or immediately if
+err is non-nil, to release anything that the starter set up for it.
 
 
 ### Type ProcessStarterFunc
@@ -690,10 +694,10 @@ type Shell interface {
 	Argv(script string) []string
 }
 ```
-Shell turns a script into the argv that runs it. It is used for a Spec with
-Shell set, and is the only part of command execution that differs between
-operating systems. It uses only standard types so that it can be satisfied
-by types in packages that do not import this one.
+Shell turns a script into the argv that runs it, which must not be empty. It
+is used for a Spec with Shell set, and is the only part of command execution
+that differs between operating systems. It uses only standard types so that
+it can be satisfied by types in packages that do not import this one.
 
 ### Functions
 

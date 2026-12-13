@@ -379,6 +379,10 @@ permissions of one decision. A request is allowed if some allow permission
 matches it and no deny permission does, so what is not granted is denied.
 It is safe for concurrent use.
 
+Access answers a question; it does not stop a path being replaced by a link
+between the answer and the access that follows it. Confining a process that
+is hostile needs an operating system sandbox as well.
+
 ### Functions
 
 ```go
@@ -399,10 +403,11 @@ ErrAccessDenied and fs.ErrPermission.
 
 A request is evaluated against its cleaned path, made absolute, and against
 that path with symbolic links resolved, since a link to a path and the path
-are the same request. A deny rule matching either denies, but an allow
-rule must match the resolved path, so a link cannot be used to reach a
-location that is not granted. Patterns should therefore name resolved paths.
-A path that does not exist yet is resolved through its parent.
+are the same request. A deny rule matching either denies, but an allow rule
+must match the resolved path, so a link cannot be used to reach a location
+that is not granted. Patterns should therefore name resolved paths. A path
+that does not exist yet is resolved through its parent. Patterns are matched
+against slash separated paths, so C:\x is matched as C:/x on Windows.
 
 
 ```go
@@ -410,6 +415,14 @@ func (a *Access) CheckNet(req NetRequest) error
 ```
 CheckNet returns nil if req is allowed, or an error wrapping ErrAccessDenied
 and fs.ErrPermission.
+
+
+```go
+func (a *Access) CheckPath(req FileRequest) error
+```
+CheckPath is like CheckFile for a path that is not on the local file system,
+such as an object store key. The path is cleaned but not made absolute or
+resolved, and is matched as the slash separated, rooted name it is.
 
 
 

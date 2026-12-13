@@ -14,19 +14,29 @@
 //
 // Rules are evaluated by permissions.Access, which resolves symbolic links for
 // the "file" scheme. For other schemes, such as object stores, paths are
-// matched as written, cleaned but not resolved.
+// matched as written, rooted and cleaned but not resolved; see WithLocal.
 package permfs
 
 import (
 	"context"
 	"errors"
 	"io/fs"
-	"path"
-	"strings"
 
 	"cloudeng.io/cmdutil/permissions"
 	"cloudeng.io/file"
 )
+
+// Option configures a wrapper.
+type Option func(*checker)
+
+// WithLocal states whether paths are local file system paths, which are
+// resolved and made absolute before they are matched, or names in another
+// namespace, such as object store keys, which are matched as written. NewFS
+// determines it from the wrapped filesystem's scheme, and the other
+// constructors default to true.
+func WithLocal(local bool) Option {
+	return func(c *checker) { c.local = local }
+}
 
 // checker evaluates requests for one filesystem.
 type checker struct {
@@ -35,10 +45,11 @@ type checker struct {
 }
 
 func (c checker) check(op, name string) error {
+	req := permissions.FileRequest{Op: op, Path: name}
 	if !c.local {
-		name = "/" + strings.TrimPrefix(path.Clean(name), "/")
+		return c.access.CheckPath(req)
 	}
-	return c.access.CheckFile(permissions.FileRequest{Op: op, Path: name})
+	return c.access.CheckFile(req)
 }
 
 func (c checker) read(name string) error  { return c.check(permissions.KindFileRead, name) }
@@ -51,8 +62,20 @@ type FS struct {
 }
 
 // NewFS returns a file.FS that allows the accesses that access allows to fs.
-func NewFS(fs file.FS, access *permissions.Access) *FS {
-	return &FS{FS: fs, c: checker{access: access, local: fs.Scheme() == "file"}}
+func NewFS(fs file.FS, access *permissions.Access, opts ...Option) *FS {
+	c := checker{access: access, local: fs.Scheme() == "file"}
+	for _, o := range opts {
+		o(&c)
+	}
+	return &FS{FS: fs, c: c}
+}
+
+func newChecker(access *permissions.Access, opts []Option) checker {
+	c := checker{access: access, local: true}
+	for _, o := range opts {
+		o(&c)
+	}
+	return c
 }
 
 // Open implements fs.FS.
@@ -117,8 +140,8 @@ type ReadFileFS struct {
 
 // NewReadFileFS returns a file.ReadFileFS that allows the reads that access
 // allows. Its paths are local file system paths.
-func NewReadFileFS(fs file.ReadFileFS, access *permissions.Access) *ReadFileFS {
-	return &ReadFileFS{fs: fs, c: checker{access: access, local: true}}
+func NewReadFileFS(fs file.ReadFileFS, access *permissions.Access, opts ...Option) *ReadFileFS {
+	return &ReadFileFS{fs: fs, c: newChecker(access, opts)}
 }
 
 // ReadFile implements file.ReadFileFS.
@@ -145,8 +168,8 @@ type WriteFileFS struct {
 
 // NewWriteFileFS returns a file.WriteFileFS that allows the writes that
 // access allows. Its paths are local file system paths.
-func NewWriteFileFS(fs file.WriteFileFS, access *permissions.Access) *WriteFileFS {
-	return &WriteFileFS{fs: fs, c: checker{access: access, local: true}}
+func NewWriteFileFS(fs file.WriteFileFS, access *permissions.Access, opts ...Option) *WriteFileFS {
+	return &WriteFileFS{fs: fs, c: newChecker(access, opts)}
 }
 
 // WriteFile implements file.WriteFileFS.
@@ -174,9 +197,9 @@ type ReadWriteFileFS struct {
 
 // NewReadWriteFileFS returns a file.ReadWriteFileFS that allows the accesses
 // that access allows. Its paths are local file system paths.
-func NewReadWriteFileFS(fs file.ReadWriteFileFS, access *permissions.Access) *ReadWriteFileFS {
+func NewReadWriteFileFS(fs file.ReadWriteFileFS, access *permissions.Access, opts ...Option) *ReadWriteFileFS {
 	return &ReadWriteFileFS{
-		ReadFileFS:  NewReadFileFS(fs, access),
-		WriteFileFS: NewWriteFileFS(fs, access),
+		ReadFileFS:  NewReadFileFS(fs, access, opts...),
+		WriteFileFS: NewWriteFileFS(fs, access, opts...),
 	}
 }

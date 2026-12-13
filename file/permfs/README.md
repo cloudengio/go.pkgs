@@ -16,7 +16,7 @@ it as a permission error.
 
 Rules are evaluated by permissions.Access, which resolves symbolic links
 for the "file" scheme. For other schemes, such as object stores, paths are
-matched as written, cleaned but not resolved.
+matched as written, rooted and cleaned but not resolved; see WithLocal.
 
 ## Types
 ### Type FS
@@ -31,7 +31,7 @@ FS wraps a file.FS, checking read access to every path.
 ### Functions
 
 ```go
-func NewFS(fs file.FS, access *permissions.Access) *FS
+func NewFS(fs file.FS, access *permissions.Access, opts ...Option) *FS
 ```
 NewFS returns a file.FS that allows the accesses that access allows to fs.
 
@@ -84,6 +84,26 @@ XAttr implements file.FS.
 
 
 
+### Type Option
+```go
+type Option func(*checker)
+```
+Option configures a wrapper.
+
+### Functions
+
+```go
+func WithLocal(local bool) Option
+```
+WithLocal states whether paths are local file system paths, which are
+resolved and made absolute before they are matched, or names in another
+namespace, such as object store keys, which are matched as written.
+NewFS determines it from the wrapped filesystem's scheme, and the other
+constructors default to true.
+
+
+
+
 ### Type ReadFileFS
 ```go
 type ReadFileFS struct {
@@ -95,7 +115,7 @@ ReadFileFS wraps a file.ReadFileFS, checking read access to every path.
 ### Functions
 
 ```go
-func NewReadFileFS(fs file.ReadFileFS, access *permissions.Access) *ReadFileFS
+func NewReadFileFS(fs file.ReadFileFS, access *permissions.Access, opts ...Option) *ReadFileFS
 ```
 NewReadFileFS returns a file.ReadFileFS that allows the reads that access
 allows. Its paths are local file system paths.
@@ -131,7 +151,7 @@ and write access for writes.
 ### Functions
 
 ```go
-func NewReadWriteFileFS(fs file.ReadWriteFileFS, access *permissions.Access) *ReadWriteFileFS
+func NewReadWriteFileFS(fs file.ReadWriteFileFS, access *permissions.Access, opts ...Option) *ReadWriteFileFS
 ```
 NewReadWriteFileFS returns a file.ReadWriteFileFS that allows the accesses
 that access allows. Its paths are local file system paths.
@@ -150,7 +170,7 @@ WriteFileFS wraps a file.WriteFileFS, checking write access to every path.
 ### Functions
 
 ```go
-func NewWriteFileFS(fs file.WriteFileFS, access *permissions.Access) *WriteFileFS
+func NewWriteFileFS(fs file.WriteFileFS, access *permissions.Access, opts ...Option) *WriteFileFS
 ```
 NewWriteFileFS returns a file.WriteFileFS that allows the writes that access
 allows. Its paths are local file system paths.
