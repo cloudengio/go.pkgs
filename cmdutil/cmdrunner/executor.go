@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os/exec"
@@ -24,16 +25,15 @@ type Spec struct {
 	Stdin  []byte    // optional standard input
 	Stdout io.Writer // optional live stdout writer (stdout is always captured in Result)
 	Stderr io.Writer // optional live stderr writer (stderr is always captured in Result)
-	Shell  bool      // if true, runs Name as a shell script via "sh -c"
+	Shell  bool      // if true, runs Name as a shell script via the Shell in use
 }
 
 // CommandLine returns a human-readable rendering of the command and its
-// arguments, as run by "sh -c" for a shell Spec.
+// arguments, as run by DefaultShell for a shell Spec. Result.Argv is what was
+// actually run.
 func (s Spec) CommandLine() string {
-	if s.Shell {
-		return FormatCommandLine("sh", "-c", s.Name)
-	}
-	return FormatCommandLine(s.Name, s.Args...)
+	argv := s.argv(nil)
+	return FormatCommandLine(argv[0], argv[1:]...)
 }
 
 // SpecOption configures a Spec.
@@ -64,7 +64,7 @@ func WithSpecStderr(w io.Writer) SpecOption {
 	return func(s *Spec) { s.Stderr = w }
 }
 
-// WithSpecShell runs Spec.Name via "sh -c".
+// WithSpecShell runs Spec.Name as a script via the Shell in use.
 func WithSpecShell(shell bool) SpecOption {
 	return func(s *Spec) { s.Shell = shell }
 }
@@ -74,6 +74,7 @@ type Result struct {
 	Spec     Spec
 	Stdout   []byte
 	Stderr   []byte
+	Argv     []string // the command line that was run, after any Shell is applied
 	Err      error
 	Duration time.Duration
 }
@@ -157,67 +158,113 @@ func (f ExecutorFunc) Exec(ctx context.Context, spec Spec) (Result, error) {
 	return f(ctx, spec)
 }
 
-// OSExecutorOption configures an OSExecutor.
-type OSExecutorOption func(*OSExecutor)
+// ProcessRunnerOption configures a ProcessRunner.
+type ProcessRunnerOption func(*ProcessRunner)
 
 // WithDefaultStdout sets a default live stdout writer used when Spec.Stdout is nil.
-func WithDefaultStdout(w io.Writer) OSExecutorOption {
-	return func(e *OSExecutor) { e.stdout = w }
+func WithDefaultStdout(w io.Writer) ProcessRunnerOption {
+	return func(e *ProcessRunner) { e.stdout = w }
 }
 
 // WithDefaultStderr sets a default live stderr writer used when Spec.Stderr is nil.
-func WithDefaultStderr(w io.Writer) OSExecutorOption {
-	return func(e *OSExecutor) { e.stderr = w }
+func WithDefaultStderr(w io.Writer) ProcessRunnerOption {
+	return func(e *ProcessRunner) { e.stderr = w }
 }
 
-// DefaultWaitDelay is the default time that OSExecutor waits, after its
+// DefaultWaitDelay is the default time that ProcessRunner waits, after its
 // context is done, for a command's output to be closed before giving up on it.
 const DefaultWaitDelay = 5 * time.Second
 
-// WithWaitDelay sets how long an OSExecutor waits, once the context is done and
+// WithWaitDelay sets how long a ProcessRunner waits, once the context is done and
 // the command has been killed, for processes that it started to close its
 // output before returning anyway. The default is DefaultWaitDelay; zero or less
 // waits indefinitely.
-func WithWaitDelay(d time.Duration) OSExecutorOption {
-	return func(e *OSExecutor) { e.waitDelay = d }
+func WithWaitDelay(d time.Duration) ProcessRunnerOption {
+	return func(e *ProcessRunner) { e.waitDelay = d }
 }
 
-// OSExecutor executes commands via os/exec.
-type OSExecutor struct {
+// WithShell sets the Shell used to run a Spec with Shell set. The default is
+// DefaultShell.
+func WithShell(s Shell) ProcessRunnerOption {
+	return func(e *ProcessRunner) { e.shell = s }
+}
+
+// WithProcessStarter sets the ProcessStarter that starts each command. The
+// default starts it unchanged.
+func WithProcessStarter(s ProcessStarter) ProcessRunnerOption {
+	return func(e *ProcessRunner) { e.starter = s }
+}
+
+// ErrDenied is wrapped by the errors of a ProcessStarter or Checker that
+// refused to run a command, to distinguish a refusal from a failed command.
+var ErrDenied = errors.New("command denied")
+
+// ProcessStarter starts cmd, which a ProcessRunner has fully resolved: Path,
+// Args, Dir, the complete intended Env and stdio. It may rewrite cmd first or
+// refuse to start it by returning an error that wraps ErrDenied. It must have
+// started cmd if it returns a nil error. Cmd.Env is the input to any
+// environment filtering that it applies, and it may replace it. Cmd.Path is
+// the resolved program, which is what a policy should be matched against
+// rather than Cmd.Args[0], which may be a bare name.
+//
+// A non-nil finish is called once the process has exited, or immediately if
+// err is non-nil, to release anything that the starter set up for it.
+type ProcessStarter interface {
+	Start(ctx context.Context, cmd *exec.Cmd) (finish func(), err error)
+}
+
+// ProcessStarterFunc is an adapter to allow the use of ordinary functions as
+// ProcessStarters.
+type ProcessStarterFunc func(ctx context.Context, cmd *exec.Cmd) (finish func(), err error)
+
+// Start calls f(ctx, cmd).
+func (f ProcessStarterFunc) Start(ctx context.Context, cmd *exec.Cmd) (func(), error) {
+	return f(ctx, cmd)
+}
+
+type plainStarter struct{}
+
+func (plainStarter) Start(_ context.Context, cmd *exec.Cmd) (func(), error) {
+	return nil, cmd.Start()
+}
+
+// ProcessRunner executes commands as child processes via os/exec.
+type ProcessRunner struct {
 	stdout    io.Writer
 	stderr    io.Writer
 	waitDelay time.Duration
+	shell     Shell
+	starter   ProcessStarter
 }
 
-// NewOSExecutor returns an Executor that runs commands as OS processes.
-func NewOSExecutor(opts ...OSExecutorOption) *OSExecutor {
-	e := &OSExecutor{waitDelay: DefaultWaitDelay}
+// NewProcessRunner returns an Executor that runs commands as child processes.
+func NewProcessRunner(opts ...ProcessRunnerOption) *ProcessRunner {
+	e := &ProcessRunner{waitDelay: DefaultWaitDelay}
 	for _, opt := range opts {
 		opt(e)
+	}
+	if e.shell == nil {
+		e.shell = DefaultShell()
+	}
+	if e.starter == nil {
+		e.starter = plainStarter{}
 	}
 	return e
 }
 
-// Exec runs spec using os/exec.CommandContext.
-func (e *OSExecutor) Exec(ctx context.Context, spec Spec) (Result, error) {
+// Exec runs spec, via the configured Shell if it is a shell Spec.
+func (e *ProcessRunner) Exec(ctx context.Context, spec Spec) (Result, error) {
 	start := time.Now()
 	dir := spec.Dir
 	if dir == "" {
 		dir = DirFromContext(ctx)
 	}
 
-	var cmd *exec.Cmd
-	if spec.Shell {
-		cmd = exec.CommandContext(ctx, "sh", "-c", spec.Name) //nolint:gosec // G204
-	} else {
-		cmd = exec.CommandContext(ctx, spec.Name, spec.Args...) //nolint:gosec // G204
-	}
-
+	argv := spec.argv(e.shell)
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // G204
 	cmd.Dir = dir
 	cmd.WaitDelay = max(e.waitDelay, 0)
-	if len(spec.Env) > 0 {
-		cmd.Env = AppendToOSEnv(spec.Env...)
-	}
+	cmd.Env = AppendToOSEnv(spec.Env...)
 	if len(spec.Stdin) > 0 {
 		cmd.Stdin = bytes.NewReader(spec.Stdin)
 	}
@@ -226,10 +273,16 @@ func (e *OSExecutor) Exec(ctx context.Context, spec Spec) (Result, error) {
 	cmd.Stdout = teeWriter(&stdoutBuf, spec.Stdout, e.stdout)
 	cmd.Stderr = teeWriter(&stderrBuf, spec.Stderr, e.stderr)
 
-	err := cmd.Run()
+	finish, err := e.starter.Start(ctx, cmd)
+	if err == nil {
+		err = cmd.Wait()
+	}
+	if finish != nil {
+		finish()
+	}
 	dur := time.Since(start)
 	if err != nil {
-		cmdLine := spec.CommandLine()
+		cmdLine := FormatCommandLine(argv[0], argv[1:]...)
 		if msg := strings.TrimSpace(tail(stderrBuf.String(), maxErrStderr)); msg != "" {
 			err = fmt.Errorf("%s: %w: %s", cmdLine, err, msg)
 		} else {
@@ -240,6 +293,7 @@ func (e *OSExecutor) Exec(ctx context.Context, spec Spec) (Result, error) {
 		Spec:     spec,
 		Stdout:   stdoutBuf.Bytes(),
 		Stderr:   stderrBuf.Bytes(),
+		Argv:     argv,
 		Err:      err,
 		Duration: dur,
 	}
@@ -268,23 +322,59 @@ func teeWriter(buf *bytes.Buffer, primary, fallback io.Writer) io.Writer {
 	return io.MultiWriter(buf, w)
 }
 
+// Checker decides whether a command may run, without running it. argv[0] is
+// as the Spec gave it, which may be a bare name, so an implementation must
+// resolve it to the program that would run before matching it.
+type Checker interface {
+	Check(ctx context.Context, argv, env []string) (allowed bool, reason string)
+}
+
+// DryRunOption configures a DryRunExecutor.
+type DryRunOption func(*DryRunExecutor)
+
+// WithChecker makes a DryRunExecutor refuse, with an error wrapping ErrDenied,
+// the commands that c does not allow.
+func WithChecker(c Checker) DryRunOption {
+	return func(d *DryRunExecutor) { d.checker = c }
+}
+
+// WithDryRunShell sets the Shell used to form the argv that is checked and
+// recorded for a shell Spec. The default is DefaultShell.
+func WithDryRunShell(s Shell) DryRunOption {
+	return func(d *DryRunExecutor) { d.shell = s }
+}
+
 // DryRunExecutor records commands without executing them.
 type DryRunExecutor struct {
 	announce func(Spec)
+	checker  Checker
+	shell    Shell
 }
 
 // NewDryRunExecutor returns an Executor that announces each Spec (if announce
 // is non-nil) without spawning a process.
-func NewDryRunExecutor(announce func(Spec)) *DryRunExecutor {
-	return &DryRunExecutor{announce: announce}
+func NewDryRunExecutor(announce func(Spec), opts ...DryRunOption) *DryRunExecutor {
+	d := &DryRunExecutor{announce: announce}
+	for _, opt := range opts {
+		opt(d)
+	}
+	return d
 }
 
 // Exec implements Executor for dry-run mode.
-func (d *DryRunExecutor) Exec(_ context.Context, spec Spec) (Result, error) {
+func (d *DryRunExecutor) Exec(ctx context.Context, spec Spec) (Result, error) {
+	argv := spec.argv(d.shell)
 	if d.announce != nil {
 		d.announce(spec)
 	}
-	return Result{Spec: spec}, nil
+	res := Result{Spec: spec, Argv: argv}
+	if d.checker != nil {
+		if ok, reason := d.checker.Check(ctx, argv, AppendToOSEnv(spec.Env...)); !ok {
+			res.Err = fmt.Errorf("%s: %w: %s", FormatCommandLine(argv[0], argv[1:]...), ErrDenied, reason)
+			return res, res.Err
+		}
+	}
+	return res, nil
 }
 
 // FormatCommandLine renders a command and its arguments for logging or error

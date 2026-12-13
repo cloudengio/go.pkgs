@@ -200,6 +200,14 @@ ErrInvalidFileRegex = errors.New("invalid file regex")
 
 ```
 
+### ErrAccessDenied
+```go
+ErrAccessDenied = errors.New("access denied")
+
+```
+ErrAccessDenied is wrapped by the errors that Access returns for a request
+that the configuration does not allow.
+
 ### ErrInvalidNetTarget
 ```go
 ErrInvalidNetTarget = errors.New("invalid network target")
@@ -360,6 +368,65 @@ to use it.
 
 
 ## Types
+### Type Access
+```go
+type Access struct {
+	// contains filtered or unexported fields
+}
+```
+Access evaluates file and network requests against the allow and deny
+permissions of one decision. A request is allowed if some allow permission
+matches it and no deny permission does, so what is not granted is denied.
+It is safe for concurrent use.
+
+Access answers a question; it does not stop a path being replaced by a link
+between the answer and the access that follows it. Confining a process that
+is hostile needs an operating system sandbox as well.
+
+### Functions
+
+```go
+func NewAccess(allow, deny []Permission) *Access
+```
+NewAccess returns an Access for the permissions of a decision, as returned
+by Decision.Allow and Decision.Deny.
+
+
+
+### Methods
+
+```go
+func (a *Access) CheckFile(req FileRequest) error
+```
+CheckFile returns nil if req is allowed, or an error wrapping
+ErrAccessDenied and fs.ErrPermission.
+
+A request is evaluated against its cleaned path, made absolute, and against
+that path with symbolic links resolved, since a link to a path and the path
+are the same request. A deny rule matching either denies, but an allow rule
+must match the resolved path, so a link cannot be used to reach a location
+that is not granted. Patterns should therefore name resolved paths. A path
+that does not exist yet is resolved through its parent. Patterns are matched
+against slash separated paths, so C:\x is matched as C:/x on Windows.
+
+
+```go
+func (a *Access) CheckNet(req NetRequest) error
+```
+CheckNet returns nil if req is allowed, or an error wrapping ErrAccessDenied
+and fs.ErrPermission.
+
+
+```go
+func (a *Access) CheckPath(req FileRequest) error
+```
+CheckPath is like CheckFile for a path that is not on the local file system,
+such as an object store key. The path is cleaned but not made absolute or
+resolved, and is matched as the slash separated, rooted name it is.
+
+
+
+
 ### Type ActionMatch
 ```go
 type ActionMatch struct {
@@ -989,6 +1056,18 @@ Subtree reports whether g matches an entire directory tree (/**).
 
 
 
+### Type FileMatcher
+```go
+type FileMatcher interface {
+	Permission
+	// MatchesFile reports whether the permission's patterns match req.Path.
+	MatchesFile(req FileRequest) bool
+}
+```
+FileMatcher is implemented by file permissions that can be evaluated by the
+program itself, such as those provided by AccessFuncs.
+
+
 ### Type FileRegex
 ```go
 type FileRegex struct {
@@ -1091,6 +1170,18 @@ Validate checks that every entry in Allow and Deny is a valid IP address or
 CIDR prefix.
 
 
+
+
+### Type NetMatcher
+```go
+type NetMatcher interface {
+	Permission
+	// MatchesNet reports whether the permission's targets match req.
+	MatchesNet(req NetRequest) bool
+}
+```
+NetMatcher is implemented by network permissions that can be evaluated by
+the program itself, such as those provided by AccessFuncs.
 
 
 ### Type NetRequest
@@ -1332,6 +1423,19 @@ Registry maps permission function names (such as "read_glob" or "env_rm") to
 factories that compile them from parsed string arguments.
 
 ### Functions
+
+```go
+func AccessFuncs() *Registry
+```
+AccessFuncs returns a registry providing the file and network functions
+of the essential vocabulary as permissions that Access can evaluate,
+for a program that enforces them itself rather than by confining a process.
+It is passed to Config.Compile along with DefaultRegistry and, for the
+groups it does not enforce, UnsupportedFuncs:
+
+    cfg.Compile(ctx, permissions.DefaultRegistry(), permissions.AccessFuncs(),
+    	permissions.UnsupportedFuncs(permissions.GroupAction, permissions.GroupSignal))
+
 
 ```go
 func DefaultRegistry() *Registry

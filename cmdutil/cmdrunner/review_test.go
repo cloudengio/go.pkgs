@@ -57,7 +57,7 @@ func TestExpanderEscapeAndShell(t *testing.T) {
 	}
 }
 
-func TestOSExecutorShell(t *testing.T) {
+func TestProcessRunnerShell(t *testing.T) {
 	ctx := t.Context()
 	res := cmdrunner.New().Shell(ctx, `for f in a b; do echo "$f"; done`).Last()
 	if res.Err != nil || res.Output() != "a\nb\n" {
@@ -65,12 +65,12 @@ func TestOSExecutorShell(t *testing.T) {
 	}
 }
 
-func TestOSExecutorCancelWithBackgroundChild(t *testing.T) {
+func TestProcessRunnerCancelWithBackgroundChild(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
 	start := time.Now()
 	c := cmdrunner.New(cmdrunner.WithExecutor(
-		cmdrunner.NewOSExecutor(cmdrunner.WithWaitDelay(100*time.Millisecond)))).
+		cmdrunner.NewProcessRunner(cmdrunner.WithWaitDelay(100*time.Millisecond)))).
 		Shell(ctx, "sleep 3 & sleep 3")
 	if c.Err() == nil {
 		t.Fatal("expected an error")
@@ -80,7 +80,7 @@ func TestOSExecutorCancelWithBackgroundChild(t *testing.T) {
 	}
 }
 
-func TestOSExecutorErrors(t *testing.T) {
+func TestProcessRunnerErrors(t *testing.T) {
 	ctx := t.Context()
 	// A shell failure has the same context as a non-shell one.
 	err := cmdrunner.New().Shell(ctx, "echo oops >&2; exit 3").Err()

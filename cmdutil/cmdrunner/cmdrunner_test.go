@@ -137,7 +137,7 @@ func TestShellAndDryRun(t *testing.T) {
 	}
 }
 
-func TestOSExecutorRealCommands(t *testing.T) {
+func TestProcessRunnerRealCommands(t *testing.T) {
 	ctx := t.Context()
 	tmpDir := t.TempDir()
 
@@ -164,9 +164,9 @@ func TestOSExecutorRealCommands(t *testing.T) {
 	}
 }
 
-func TestOSExecutorStderrInError(t *testing.T) {
+func TestProcessRunnerStderrInError(t *testing.T) {
 	ctx := t.Context()
-	res, err := cmdrunner.NewOSExecutor().Exec(ctx, cmdrunner.Spec{
+	res, err := cmdrunner.NewProcessRunner().Exec(ctx, cmdrunner.Spec{
 		Name: "sh",
 		Args: []string{"-c", "echo bad-err >&2; exit 2"},
 	})
