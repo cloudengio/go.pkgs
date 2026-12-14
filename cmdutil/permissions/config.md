@@ -38,6 +38,7 @@ allow:
 
 | Field | Type | Description |
 |-------|------|-------------|
+| `variables` | map of name to string | Values substituted for `$name` and `${name}` when the configuration is compiled, see [Variables](#variables). Optional. |
 | `permissions` | map of name to list of expressions | Named permission sets, referenced with `use(...)`. Optional. |
 | `apply_permissions` | map of name to list of action names | Applies the named permission set to the listed `allow` actions, or to every `allow` action if the list contains `all`. Optional. |
 | `network` | map of name to network ACL | Named `NetworkACLConfig` groups (domain, IP, port, and URL ACLs), referenced with `netacl(...)`. Deny entries always win; a target is otherwise permitted if it matches an allow entry or the group sets `allow_all`. Several groups on one action combine as a union. When an action has no `netacl(...)`, networking is disabled. Optional. |
@@ -58,6 +59,37 @@ listed action an existing named `allow` action, otherwise compilation fails.
 `allow` action, placed before the action's own `permissions` so that an action
 can refine a shared base, for example `env_new()` followed by its own
 `env_set(...)`. Sets are applied in sorted name order.
+
+### Variables
+
+`variables` lets a value such as a directory be written once and used in
+`match`, in permission expressions, and in `network` ACLs, in YAML and JSON
+alike:
+
+```yaml
+variables:
+  root: /srv/app
+  data: ${root}/data        # may refer to other variables, in any order
+allow:
+  - match: '^mytool\s+run$'
+    permissions:
+      - env_set('DATA=${data}')
+      - read_glob('${data}/**')
+```
+
+Substitution is textual, and takes place when `Config.Compile` runs, so the
+`Config` is unchanged and still holds `${data}`. Only the names declared in
+`variables` are substituted, so `$` at the end of a regular expression, or
+`$5`, are left as they are; names are letters, digits and underscores, and
+cannot start with a digit. Values are not escaped: a variable used in a
+regular expression must hold a pattern, eg. `\.` rather than `.` for a literal
+dot, and one used in a quoted argument should not contain the quote. A variable
+that refers to itself, directly or through others, is an error.
+
+References are also expanded when the file is parsed, by the mapping given to
+`cmdyaml.WithExpandMapping` or `cmdjson.WithExpandMapping`, for example from
+the environment or `.env` files, which leave those that they do not define for
+`variables`. A name that both define therefore has the value from the mapping.
 
 ### Matching commands
 

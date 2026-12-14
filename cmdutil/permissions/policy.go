@@ -289,16 +289,18 @@ func (c *Config) Compile(ctx context.Context, regs ...*Registry) (*Policy, error
 	if c == nil {
 		return nil, errors.New("config must not be nil")
 	}
+	c, err := c.withVariables()
+	if err != nil {
+		return nil, err
+	}
 	if len(regs) == 0 {
 		regs = []*Registry{DefaultRegistry(), UnsupportedFuncs()}
 	}
 	if err := VerifyEssentialFuncs(regs...); err != nil {
 		return nil, err
 	}
-	for _, name := range slices.Sorted(maps.Keys(c.Network)) {
-		if err := c.Network[name].Validate(); err != nil {
-			return nil, fmt.Errorf("network %q: %w", name, err)
-		}
+	if err := c.validateNetworks(); err != nil {
+		return nil, err
 	}
 	comp := &compiler{
 		cfg:      c,
@@ -337,6 +339,15 @@ func (c *Config) Compile(ctx context.Context, regs ...*Registry) (*Policy, error
 		return nil, err
 	}
 	return &Policy{deny: deny, allow: allow}, nil
+}
+
+func (c *Config) validateNetworks() error {
+	for _, name := range slices.Sorted(maps.Keys(c.Network)) {
+		if err := c.Network[name].Validate(); err != nil {
+			return fmt.Errorf("network %q: %w", name, err)
+		}
+	}
+	return nil
 }
 
 // checkApplyPermissions verifies that ApplyPermissions refers only to defined
