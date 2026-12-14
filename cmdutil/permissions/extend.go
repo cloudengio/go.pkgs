@@ -433,6 +433,34 @@ func (c *Config) DenyExecGlob(cwd string, globs ...string) {
 	c.DenyFileGlob(cwd, []string{KindFileExec}, globs...)
 }
 
+// AllowReadWriteGlob appends read_glob(globs...) and write_glob(globs...) to
+// every action in c.Allow. When cwd is non-empty, relative globs are resolved
+// against cwd.
+func (c *Config) AllowReadWriteGlob(cwd string, globs ...string) {
+	c.AllowFileGlob(cwd, []string{KindFileRead, KindFileWrite}, globs...)
+}
+
+// DenyReadWriteGlob appends !read_glob(globs...) and !write_glob(globs...) to
+// every action in c.Allow. When cwd is non-empty, relative globs are resolved
+// against cwd.
+func (c *Config) DenyReadWriteGlob(cwd string, globs ...string) {
+	c.DenyFileGlob(cwd, []string{KindFileRead, KindFileWrite}, globs...)
+}
+
+// AllowReadWriteRegex appends read_regex(patterns...) and
+// write_regex(patterns...) to every action in c.Allow. When cwd is non-empty,
+// relative patterns are prefixed with the escaped cwd.
+func (c *Config) AllowReadWriteRegex(cwd string, patterns ...string) {
+	c.AllowFileRegex(cwd, []string{KindFileRead, KindFileWrite}, patterns...)
+}
+
+// DenyReadWriteRegex appends !read_regex(patterns...) and
+// !write_regex(patterns...) to every action in c.Allow. When cwd is non-empty,
+// relative patterns are prefixed with the escaped cwd.
+func (c *Config) DenyReadWriteRegex(cwd string, patterns ...string) {
+	c.DenyFileRegex(cwd, []string{KindFileRead, KindFileWrite}, patterns...)
+}
+
 // AllowReadRegex appends read_regex(patterns...) to every action in c.Allow.
 // When cwd is non-empty, relative patterns are prefixed with the escaped cwd.
 func (c *Config) AllowReadRegex(cwd string, patterns ...string) {

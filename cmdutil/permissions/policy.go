@@ -479,17 +479,37 @@ func (comp *compiler) compileList(ctx context.Context, exprs []string) (*permiss
 			ps.envOps = append(ps.envOps, op)
 			continue
 		}
-		perm, isDeny, err := comp.compilePermission(ctx, expr, raw)
-		if err != nil {
-			return nil, err
-		}
-		if isDeny {
-			ps.deny = append(ps.deny, perm)
-		} else {
-			ps.allow = append(ps.allow, perm)
+		for _, e := range expandReadWrite(expr) {
+			perm, isDeny, err := comp.compilePermission(ctx, e, raw)
+			if err != nil {
+				return nil, err
+			}
+			if isDeny {
+				ps.deny = append(ps.deny, perm)
+			} else {
+				ps.allow = append(ps.allow, perm)
+			}
 		}
 	}
 	return ps, nil
+}
+
+// expandReadWrite expands read_write_glob and read_write_regex into the read
+// and write functions of the same arguments, and returns any other expression
+// as it is.
+func expandReadWrite(expr parsedExpr) []parsedExpr {
+	var read, write string
+	switch expr.name {
+	case FuncReadWriteGlob:
+		read, write = FuncReadGlob, FuncWriteGlob
+	case FuncReadWriteRegex:
+		read, write = FuncReadRegex, FuncWriteRegex
+	default:
+		return []parsedExpr{expr}
+	}
+	r, w := expr, expr
+	r.name, w.name = read, write
+	return []parsedExpr{r, w}
 }
 
 // compileUse appends the rules of the named permissions referenced by expr to ps.

@@ -45,6 +45,16 @@ const (
 	FuncExecRegex  = "exec_regex"
 )
 
+// FuncReadWriteGlob and FuncReadWriteRegex are shorthands that Config.Compile
+// expands into the read and the write function of the same arguments, and
+// that, like the env functions, cannot be registered or overridden. Negated,
+// they deny both. They are not part of the essential vocabulary since an
+// implementation only ever sees the functions they expand to.
+const (
+	FuncReadWriteGlob  = "read_write_glob"
+	FuncReadWriteRegex = "read_write_regex"
+)
+
 // FileRequest asks whether Path may be accessed in the manner named by Op,
 // which must be one of KindFileRead, KindFileWrite or KindFileExec.
 //
