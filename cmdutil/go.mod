@@ -3,19 +3,19 @@ module cloudeng.io/cmdutil
 go 1.27.0
 
 require (
-	cloudeng.io/errors v0.0.14-0.20260312171538-61fcde6ce278
+	cloudeng.io/errors v0.0.14-0.20261211200254-402a023bdfa8
 	cloudeng.io/file v0.0.0-20261026191912-bcd1dece5d6c
-	cloudeng.io/logging v0.0.0-20261123235553-076c9b54dc11
-	cloudeng.io/sync v0.0.12-0.20260804222138-e9281ed260ba
-	cloudeng.io/text v0.0.16-0.20260624171915-da98fe9dec2b
-	cloudeng.io/types v0.0.0-20261210184254-6648dfe88c79
+	cloudeng.io/logging v0.0.0-20261213005701-54057fd3561a
+	cloudeng.io/sync v0.0.14-0.20261211200254-402a023bdfa8
+	cloudeng.io/text v0.0.16-0.20261211200254-402a023bdfa8
+	cloudeng.io/types v0.0.0-20261213005701-54057fd3561a
 	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (
-	cloudeng.io/algo v0.0.0-20261210203704-21556aa4465e // indirect
-	cloudeng.io/os v0.0.0-20261209042949-c0f7249fdd54 // indirect
-	cloudeng.io/sys v0.0.0-20261210203704-21556aa4465e // indirect
+	cloudeng.io/algo v0.0.0-20261213005701-54057fd3561a // indirect
+	cloudeng.io/os v0.0.0-20261213005701-54057fd3561a // indirect
+	cloudeng.io/sys v0.0.0-20261213005701-54057fd3561a // indirect
 	github.com/kr/text v0.2.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
@@ -34,3 +34,7 @@ replace cloudeng.io/text => ../text
 replace cloudeng.io/sys => ../sys
 
 replace cloudeng.io/algo => ../algo
+
+replace cloudeng.io/os => ../os
+
+replace cloudeng.io/types => ../types
