@@ -110,10 +110,12 @@ func essentialFunc(name string) (EssentialFunc, bool) {
 }
 
 // isReserved reports whether name is a built-in directive (use, the allow
-// and deny aliases for action, and the read_write shorthands) or environment function handled directly by
-// Config.Compile that cannot be registered or overridden via a Registry.
+// and deny aliases for action, and the file shorthands) or environment
+// function handled directly by Config.Compile that cannot be registered or
+// overridden via a Registry.
 func isReserved(name string) bool {
-	return name == "use" || name == "allow" || name == "deny" || name == FuncNetACL || name == FuncReadWriteGlob || name == FuncReadWriteRegex || isEnvFunc(name)
+	_, shorthand := shorthands[name]
+	return shorthand || name == "use" || name == "allow" || name == "deny" || name == FuncNetACL || isEnvFunc(name)
 }
 
 // EssentialGroups returns the groups of EssentialFuncs, in the order they

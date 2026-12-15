@@ -133,7 +133,7 @@ be nested but not cyclic, and `use` cannot be negated.
 
 ### Functions
 
-Each function has a kind, which determines the requests it is asked about. `read_write_glob` and `read_write_regex` are expanded by `Config.Compile`, as `env_*` and `use` are handled by it, so an implementation sees only the functions that they expand to, and `!read_write_glob(...)` denies both.
+Each function has a kind, which determines the requests it is asked about. The shorthands `read`, `write`, `exec` (the `_glob` functions without the suffix), `read_write` and `read_write_glob` (`read_glob` and `write_glob`) and `read_write_regex` (`read_regex` and `write_regex`) are expanded by `Config.Compile`, as `env_*` and `use` are handled by it, so an implementation sees only the functions that they expand to, and `!read_write(...)` denies both.
 Regular expression arguments to `action`, `env_allow` and `env_rm` are
 unanchored searches and must not be empty. The file `_regex` functions must
 match the whole of the cleaned path, so `read_regex('/tmp')` does not also
@@ -151,7 +151,8 @@ permit `/var/tmpfoo`.
 | `read_regex` | file-read | regular expressions | Reading paths whose cleaned form matches a regular expression. |
 | `write_glob` | file-write | absolute globs | Creating, modifying or removing a single file, a directory tree (`/dir/**`), or a single-directory `path.Match` subset. |
 | `write_regex` | file-write | regular expressions | Creating, modifying or removing paths whose cleaned form matches a regular expression. |
-| `read_write_glob` | file-read, file-write | absolute globs | Shorthand for `read_glob` and `write_glob` with the same globs. |
+| `read`, `write`, `exec` | as the `_glob` forms | absolute globs | Shorthands for `read_glob`, `write_glob` and `exec_glob`. |
+| `read_write`, `read_write_glob` | file-read, file-write | absolute globs | Shorthand for `read_glob` and `write_glob` with the same globs. |
 | `read_write_regex` | file-read, file-write | regular expressions | Shorthand for `read_regex` and `write_regex` with the same expressions. |
 | `exec_glob` | file-exec | absolute globs | Executing a single file, anything in a directory tree (`/dir/**`), or a single-directory `path.Match` subset. |
 | `exec_regex` | file-exec | regular expressions | Executing paths whose cleaned form matches a regular expression. |

@@ -27,6 +27,8 @@ allow:
     permissions:
       - read_write_glob('/work/**', '/tmp/*.log')
       - read_write_regex('/cache/.*')
+      - read_write('/other/**')
+      - '!read_write("/other/secret")'
       - '!read_write_glob("/work/secret")'
       - '~read_write_regex("/work/keys/.*")'
 `))
@@ -41,12 +43,52 @@ allow:
 	if err != nil || !dec.Allowed() {
 		t.Fatalf("got %v, %v", dec, err)
 	}
-	want := []string{permissions.KindFileRead, permissions.KindFileRead, permissions.KindFileWrite, permissions.KindFileWrite}
+	want := slices.Repeat([]string{permissions.KindFileRead}, 3)
+	want = append(want, slices.Repeat([]string{permissions.KindFileWrite}, 3)...)
 	if got := kindsOf(dec.Allow()); !slices.Equal(got, want) {
 		t.Errorf("allow: got %v, want %v", got, want)
 	}
 	if got := kindsOf(dec.Deny()); !slices.Equal(got, want) {
 		t.Errorf("deny: got %v, want %v", got, want)
+	}
+}
+
+func TestGlobShorthands(t *testing.T) {
+	cfg, err := permissions.ParseYAML([]byte(`
+allow:
+  - match: '^tool$'
+    permissions:
+      - read('/a/**')
+      - write('/b/**')
+      - exec('/bin/*')
+      - '!read("/a/secret")'
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol, err := compile(t.Context(), cfg, permissions.AccessFuncs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec, err := pol.CheckAction(t.Context(), []string{"tool"}, nil)
+	if err != nil || !dec.Allowed() {
+		t.Fatalf("got %v, %v", dec, err)
+	}
+	if got, want := kindsOf(dec.Allow()), []string{permissions.KindFileExec, permissions.KindFileRead, permissions.KindFileWrite}; !slices.Equal(got, want) {
+		t.Errorf("allow: got %v, want %v", got, want)
+	}
+	if got, want := kindsOf(dec.Deny()), []string{permissions.KindFileRead}; !slices.Equal(got, want) {
+		t.Errorf("deny: got %v, want %v", got, want)
+	}
+	for _, name := range []string{"read", "write", "exec", "read_write"} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%v: expected a panic", name)
+				}
+			}()
+			permissions.Register(&permissions.Registry{}, name, newTestActionPerm)
+		}()
 	}
 }
 

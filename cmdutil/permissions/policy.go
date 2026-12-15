@@ -479,7 +479,7 @@ func (comp *compiler) compileList(ctx context.Context, exprs []string) (*permiss
 			ps.envOps = append(ps.envOps, op)
 			continue
 		}
-		for _, e := range expandReadWrite(expr) {
+		for _, e := range expandShorthand(expr) {
 			perm, isDeny, err := comp.compilePermission(ctx, e, raw)
 			if err != nil {
 				return nil, err
@@ -494,22 +494,31 @@ func (comp *compiler) compileList(ctx context.Context, exprs []string) (*permiss
 	return ps, nil
 }
 
-// expandReadWrite expands read_write_glob and read_write_regex into the read
-// and write functions of the same arguments, and returns any other expression
-// as it is.
-func expandReadWrite(expr parsedExpr) []parsedExpr {
-	var read, write string
-	switch expr.name {
-	case FuncReadWriteGlob:
-		read, write = FuncReadGlob, FuncWriteGlob
-	case FuncReadWriteRegex:
-		read, write = FuncReadRegex, FuncWriteRegex
-	default:
+// shorthands maps the names that Config.Compile expands to the functions
+// they stand for: the glob functions without the _glob suffix, and the
+// read_write forms that stand for both a read and a write function.
+var shorthands = map[string][]string{
+	"read":             {FuncReadGlob},
+	"write":            {FuncWriteGlob},
+	"exec":             {FuncExecGlob},
+	"read_write":       {FuncReadGlob, FuncWriteGlob},
+	FuncReadWriteGlob:  {FuncReadGlob, FuncWriteGlob},
+	FuncReadWriteRegex: {FuncReadRegex, FuncWriteRegex},
+}
+
+// expandShorthand expands a shorthand into the functions it stands for, with
+// the same arguments and negation, and returns any other expression as it is.
+func expandShorthand(expr parsedExpr) []parsedExpr {
+	names, ok := shorthands[expr.name]
+	if !ok {
 		return []parsedExpr{expr}
 	}
-	r, w := expr, expr
-	r.name, w.name = read, write
-	return []parsedExpr{r, w}
+	out := make([]parsedExpr, len(names))
+	for i, n := range names {
+		out[i] = expr
+		out[i].name = n
+	}
+	return out
 }
 
 // compileUse appends the rules of the named permissions referenced by expr to ps.
