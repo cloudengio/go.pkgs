@@ -38,6 +38,7 @@ allow:
 
 | Field | Type | Description |
 |-------|------|-------------|
+| `variables` | map of name to string | Values substituted for `$name` and `${name}` when the configuration is compiled, see [Variables](#variables). Optional. |
 | `permissions` | map of name to list of expressions | Named permission sets, referenced with `use(...)`. Optional. |
 | `apply_permissions` | map of name to list of action names | Applies the named permission set to the listed `allow` actions, or to every `allow` action if the list contains `all`. Optional. |
 | `network` | map of name to network ACL | Named `NetworkACLConfig` groups (domain, IP, port, and URL ACLs), referenced with `netacl(...)`. Deny entries always win; a target is otherwise permitted if it matches an allow entry or the group sets `allow_all`. Several groups on one action combine as a union. When an action has no `netacl(...)`, networking is disabled. Optional. |
@@ -58,6 +59,37 @@ listed action an existing named `allow` action, otherwise compilation fails.
 `allow` action, placed before the action's own `permissions` so that an action
 can refine a shared base, for example `env_new()` followed by its own
 `env_set(...)`. Sets are applied in sorted name order.
+
+### Variables
+
+`variables` lets a value such as a directory be written once and used in
+`match`, in permission expressions, and in `network` ACLs, in YAML and JSON
+alike:
+
+```yaml
+variables:
+  root: /srv/app
+  data: ${root}/data        # may refer to other variables, in any order
+allow:
+  - match: '^mytool\s+run$'
+    permissions:
+      - env_set('DATA=${data}')
+      - read_glob('${data}/**')
+```
+
+Substitution is textual, and takes place when `Config.Compile` runs, so the
+`Config` is unchanged and still holds `${data}`. Only the names declared in
+`variables` are substituted, so `$` at the end of a regular expression, or
+`$5`, are left as they are; names are letters, digits and underscores, and
+cannot start with a digit. Values are not escaped: a variable used in a
+regular expression must hold a pattern, eg. `\.` rather than `.` for a literal
+dot, and one used in a quoted argument should not contain the quote. A variable
+that refers to itself, directly or through others, is an error.
+
+References are also expanded when the file is parsed, by the mapping given to
+`cmdyaml.WithExpandMapping` or `cmdjson.WithExpandMapping`, for example from
+the environment or `.env` files, which leave those that they do not define for
+`variables`. A name that both define therefore has the value from the mapping.
 
 ### Matching commands
 
@@ -101,7 +133,7 @@ be nested but not cyclic, and `use` cannot be negated.
 
 ### Functions
 
-Each function has a kind, which determines the requests it is asked about.
+Each function has a kind, which determines the requests it is asked about. The shorthands `read`, `write`, `exec` (the `_glob` functions without the suffix), `read_write` and `read_write_glob` (`read_glob` and `write_glob`) and `read_write_regex` (`read_regex` and `write_regex`) are expanded by `Config.Compile`, as `env_*` and `use` are handled by it, so an implementation sees only the functions that they expand to, and `!read_write(...)` denies both.
 Regular expression arguments to `action`, `env_allow` and `env_rm` are
 unanchored searches and must not be empty. The file `_regex` functions must
 match the whole of the cleaned path, so `read_regex('/tmp')` does not also
@@ -119,6 +151,9 @@ permit `/var/tmpfoo`.
 | `read_regex` | file-read | regular expressions | Reading paths whose cleaned form matches a regular expression. |
 | `write_glob` | file-write | absolute globs | Creating, modifying or removing a single file, a directory tree (`/dir/**`), or a single-directory `path.Match` subset. |
 | `write_regex` | file-write | regular expressions | Creating, modifying or removing paths whose cleaned form matches a regular expression. |
+| `read`, `write`, `exec` | as the `_glob` forms | absolute globs | Shorthands for `read_glob`, `write_glob` and `exec_glob`. |
+| `read_write`, `read_write_glob` | file-read, file-write | absolute globs | Shorthand for `read_glob` and `write_glob` with the same globs. |
+| `read_write_regex` | file-read, file-write | regular expressions | Shorthand for `read_regex` and `write_regex` with the same expressions. |
 | `exec_glob` | file-exec | absolute globs | Executing a single file, anything in a directory tree (`/dir/**`), or a single-directory `path.Match` subset. |
 | `exec_regex` | file-exec | regular expressions | Executing paths whose cleaned form matches a regular expression. |
 | `signal` | signal | one target | Signalling processes, relative to the confined process: `none`, `any`, `self`, `process-group` or `others`, see below. |

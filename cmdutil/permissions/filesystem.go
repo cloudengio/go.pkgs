@@ -45,6 +45,17 @@ const (
 	FuncExecRegex  = "exec_regex"
 )
 
+// Config.Compile expands these shorthands, which, like the env functions,
+// cannot be registered or overridden: read, write and exec are read_glob,
+// write_glob and exec_glob; read_write and read_write_glob are read_glob and
+// write_glob, and read_write_regex is read_regex and write_regex, with the
+// same arguments. Negated, they deny both. They are not part of the essential
+// vocabulary since an implementation only ever sees the functions they expand to.
+const (
+	FuncReadWriteGlob  = "read_write_glob"
+	FuncReadWriteRegex = "read_write_regex"
+)
+
 // FileRequest asks whether Path may be accessed in the manner named by Op,
 // which must be one of KindFileRead, KindFileWrite or KindFileExec.
 //

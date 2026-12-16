@@ -289,16 +289,18 @@ func (c *Config) Compile(ctx context.Context, regs ...*Registry) (*Policy, error
 	if c == nil {
 		return nil, errors.New("config must not be nil")
 	}
+	c, err := c.withVariables()
+	if err != nil {
+		return nil, err
+	}
 	if len(regs) == 0 {
 		regs = []*Registry{DefaultRegistry(), UnsupportedFuncs()}
 	}
 	if err := VerifyEssentialFuncs(regs...); err != nil {
 		return nil, err
 	}
-	for _, name := range slices.Sorted(maps.Keys(c.Network)) {
-		if err := c.Network[name].Validate(); err != nil {
-			return nil, fmt.Errorf("network %q: %w", name, err)
-		}
+	if err := c.validateNetworks(); err != nil {
+		return nil, err
 	}
 	comp := &compiler{
 		cfg:      c,
@@ -337,6 +339,15 @@ func (c *Config) Compile(ctx context.Context, regs ...*Registry) (*Policy, error
 		return nil, err
 	}
 	return &Policy{deny: deny, allow: allow}, nil
+}
+
+func (c *Config) validateNetworks() error {
+	for _, name := range slices.Sorted(maps.Keys(c.Network)) {
+		if err := c.Network[name].Validate(); err != nil {
+			return fmt.Errorf("network %q: %w", name, err)
+		}
+	}
+	return nil
 }
 
 // checkApplyPermissions verifies that ApplyPermissions refers only to defined
@@ -468,17 +479,46 @@ func (comp *compiler) compileList(ctx context.Context, exprs []string) (*permiss
 			ps.envOps = append(ps.envOps, op)
 			continue
 		}
-		perm, isDeny, err := comp.compilePermission(ctx, expr, raw)
-		if err != nil {
-			return nil, err
-		}
-		if isDeny {
-			ps.deny = append(ps.deny, perm)
-		} else {
-			ps.allow = append(ps.allow, perm)
+		for _, e := range expandShorthand(expr) {
+			perm, isDeny, err := comp.compilePermission(ctx, e, raw)
+			if err != nil {
+				return nil, err
+			}
+			if isDeny {
+				ps.deny = append(ps.deny, perm)
+			} else {
+				ps.allow = append(ps.allow, perm)
+			}
 		}
 	}
 	return ps, nil
+}
+
+// shorthands maps the names that Config.Compile expands to the functions
+// they stand for: the glob functions without the _glob suffix, and the
+// read_write forms that stand for both a read and a write function.
+var shorthands = map[string][]string{
+	"read":             {FuncReadGlob},
+	"write":            {FuncWriteGlob},
+	"exec":             {FuncExecGlob},
+	"read_write":       {FuncReadGlob, FuncWriteGlob},
+	FuncReadWriteGlob:  {FuncReadGlob, FuncWriteGlob},
+	FuncReadWriteRegex: {FuncReadRegex, FuncWriteRegex},
+}
+
+// expandShorthand expands a shorthand into the functions it stands for, with
+// the same arguments and negation, and returns any other expression as it is.
+func expandShorthand(expr parsedExpr) []parsedExpr {
+	names, ok := shorthands[expr.name]
+	if !ok {
+		return []parsedExpr{expr}
+	}
+	out := make([]parsedExpr, len(names))
+	for i, n := range names {
+		out[i] = expr
+		out[i].name = n
+	}
+	return out
 }
 
 // compileUse appends the rules of the named permissions referenced by expr to ps.

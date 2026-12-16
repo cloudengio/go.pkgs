@@ -30,7 +30,14 @@ const AllActions = "all"
 // names of the allow actions, or AllActions, that gain use(name) before their
 // own Permissions, so that an action can refine a shared base such as env_new().
 // Sets are applied in sorted name order.
+//
+// Variables names values that are substituted for $name and ${name} in the
+// matches, permissions and network ACLs when the configuration is compiled, so
+// that a value such as a directory is written once. A value may refer to other
+// variables. A reference to any other name is left as it is, so that
+// a regular expression can end in $. The configuration is not changed.
 type Config struct {
+	Variables        map[string]string           `yaml:"variables,omitempty" json:"variables,omitempty"`
 	Permissions      map[string][]string         `yaml:"permissions,omitempty" json:"permissions,omitempty"`
 	ApplyPermissions map[string][]string         `yaml:"apply_permissions,omitempty" json:"apply_permissions,omitempty"`
 	Network          map[string]NetworkACLConfig `yaml:"network,omitempty" json:"network,omitempty"`
