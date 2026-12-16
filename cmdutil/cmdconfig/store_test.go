@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -351,5 +352,23 @@ func TestStoreClearOmitemptyAndDollar(t *testing.T) {
 	}
 	if got := open().Get().Note; got != "cost $5 ${HOME}" {
 		t.Errorf("note changed to %q", got)
+	}
+}
+
+func TestStoreInvalidStoredOverrides(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("service: api\nport: 8080\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var ff cmdconfig.FilesFlag
+	ff.SetDefaults("config.yaml")
+	spec := cmdconfig.Spec{Dirs: []string{dir}}
+	overrides := objstore.NewMemory()
+	if _, err := overrides.Put(ctx, "o.json", []byte(`{"port": 70000}`), objstore.PutOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cmdconfig.Open[storeTestConfig](ctx, &ff, spec, overrides, "o.json"); err == nil || !strings.Contains(err.Error(), "Reset") {
+		t.Fatalf("expected an error mentioning Reset, got %v", err)
 	}
 }

@@ -237,6 +237,9 @@ func LocateFilesPath(searchPath string, suffixes []string, names ...string) (fil
 // LocateFilesPathCtx searches for each of the named configuration files in
 // dirs using fsys (defaulting to localfs.New() when nil) and suffixes.
 func LocateFilesPathCtx(ctx context.Context, fsys file.FS, dirs, suffixes []string, names ...string) (files, missing []string) {
+	if fsys == nil {
+		fsys = localfs.New()
+	}
 	for _, name := range names {
 		if f := LocateFilePathCtx(ctx, fsys, name, dirs, suffixes...); len(f) > 0 {
 			files = append(files, f)

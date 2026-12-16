@@ -601,6 +601,10 @@ Open locates and loads the static configuration files named by ff and spec
 (using spec.FS, defaulting to local files), then applies any dynamic JSON
 overrides stored at overrideKey in overrideStore.
 
+The stored overrides are validated, if T implements Validate() error,
+so an override that no longer suits the static configuration is an error:
+use Reset to discard it.
+
 If overrideStore is nil, the Store is read-only and Update, Reload,
 and Reset return ErrNoOverrideStore.
 
@@ -611,13 +615,16 @@ and Reset return ErrNoOverrideStore.
 ```go
 func (s *Store[T]) Get() T
 ```
-Get returns a snapshot of the active configuration.
+Get returns the active configuration. Slices and maps in the result are
+shared with the Store and must be treated as read-only; use Update to change
+the configuration.
 
 
 ```go
 func (s *Store[T]) Located() *Located
 ```
-Located returns the Located static configuration files.
+Located returns the Located static configuration files. It has no search
+directories if the Store was opened without a FilesFlag.
 
 
 ```go
@@ -644,7 +651,8 @@ cfg if T implements Validate() error, persists the resulting overrides
 and updates the in-memory configuration on success. Concurrent calls are
 serialized, and fn may be called more than once, if the update is retried
 because another process changed the overrides, so it must have no effects
-other than on its argument.
+other than on its argument. It must not call back into the Store, other than
+Get.
 
 T is cloned via encoding/json, so it must round-trip through it: fields
 tagged json:"-", unexported fields, and types that can only be marshaled as

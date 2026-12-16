@@ -79,6 +79,10 @@ type Store[T any] struct {
 // (using spec.FS, defaulting to local files), then applies any dynamic JSON
 // overrides stored at overrideKey in overrideStore.
 //
+// The stored overrides are validated, if T implements Validate() error, so an
+// override that no longer suits the static configuration is an error: use Reset
+// to discard it.
+//
 // If overrideStore is nil, the Store is read-only and Update, Reload, and
 // Reset return ErrNoOverrideStore.
 func Open[T any](ctx context.Context, ff *FilesFlag, spec Spec, overrideStore objstore.Store, overrideKey string, opts ...StoreOption) (*Store[T], error) {
@@ -124,14 +128,17 @@ func Open[T any](ctx context.Context, ff *FilesFlag, spec Spec, overrideStore ob
 	return s, nil
 }
 
-// Get returns a snapshot of the active configuration.
+// Get returns the active configuration. Slices and maps in the result are
+// shared with the Store and must be treated as read-only; use Update to
+// change the configuration.
 func (s *Store[T]) Get() T {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.active
 }
 
-// Located returns the Located static configuration files.
+// Located returns the Located static configuration files. It has no search
+// directories if the Store was opened without a FilesFlag.
 func (s *Store[T]) Located() *Located {
 	return s.loc
 }
@@ -143,7 +150,8 @@ func (s *Store[T]) Located() *Located {
 // updates the in-memory configuration on success. Concurrent calls are
 // serialized, and fn may be called more than once, if the update is retried
 // because another process changed the overrides, so it must have no effects
-// other than on its argument.
+// other than on its argument. It must not call back into the Store, other
+// than Get.
 //
 // T is cloned via encoding/json, so it must round-trip through it: fields
 // tagged json:"-", unexported fields, and types that can only be marshaled as
@@ -169,10 +177,8 @@ func (s *Store[T]) Update(ctx context.Context, fn func(*T) error) error {
 		if err := fn(&candidate); err != nil {
 			return objstore.UpdateNone, nil, err
 		}
-		if v, ok := any(&candidate).(interface{ Validate() error }); ok {
-			if err := v.Validate(); err != nil {
-				return objstore.UpdateNone, nil, err
-			}
+		if err := validate(&candidate); err != nil {
+			return objstore.UpdateNone, nil, err
 		}
 		var payload []byte
 		if s.opts.saveMode == SaveFull {
@@ -259,6 +265,11 @@ func (s *Store[T]) load(ctx context.Context) (T, error) {
 		if err := s.applyJSON(&active, data); err != nil {
 			return active, fmt.Errorf("cmdconfig: parse overrides %q: %w", s.overrideKey, err)
 		}
+		applyDefaults(&active)
+		if err := validate(&active); err != nil {
+			return active, fmt.Errorf("cmdconfig: overrides %q are invalid, use Reset to discard them: %w", s.overrideKey, err)
+		}
+		return active, nil
 	}
 	applyDefaults(&active)
 	return active, nil
@@ -277,6 +288,13 @@ func (s *Store[T]) cloneBase() (T, error) {
 func (s *Store[T]) applyJSON(dst *T, data []byte) error {
 	opts := append([]cmdjson.Option{cmdjson.WithStrictFields(true)}, s.opts.loadOpts.JSON...)
 	return cmdjson.NewParser(opts...).Parse(dst, data)
+}
+
+func validate[T any](cfg *T) error {
+	if v, ok := any(cfg).(interface{ Validate() error }); ok {
+		return v.Validate()
+	}
+	return nil
 }
 
 func applyDefaults[T any](cfg *T) {
