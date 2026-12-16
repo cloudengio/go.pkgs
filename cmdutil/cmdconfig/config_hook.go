@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -81,7 +80,7 @@ func (h ConfigHook[T]) Run(ctx context.Context) (context.Context, string, subcmd
 	if len(files) == 0 && h.Required {
 		wanted := slices.Concat(h.Files.Files(FileTypeYAML, false), h.Files.Files(FileTypeJSON, false))
 		return ctx, id, postHook, fmt.Errorf("no configuration file found, looked for %v in any of %v",
-			strings.Join(wanted, ", "), strings.Join(filepath.SplitList(loc.SearchPath), ", "))
+			strings.Join(wanted, ", "), strings.Join(loc.SearchDirs, ", "))
 	}
 	if len(files) > 0 {
 		if err := h.validate(&cfg); err != nil {

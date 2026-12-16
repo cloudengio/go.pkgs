@@ -5,14 +5,17 @@
 package cmdconfig
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 
 	"cloudeng.io/cmdutil/cmdjson"
 	"cloudeng.io/cmdutil/cmdyaml"
 	"cloudeng.io/cmdutil/envfile"
+	"cloudeng.io/file"
 )
 
 // LoadOptions configures how LoadWithOptions and LoadFilesWithOptions parse
@@ -53,7 +56,7 @@ func Load(ctx context.Context, cfg any, ff *FilesFlag, spec Spec, opts ...cmdyam
 // LoadWithOptions is like Load but accepts LoadOptions to configure both YAML
 // and JSON parsing and the order in which they are applied.
 func LoadWithOptions(ctx context.Context, cfg any, ff *FilesFlag, spec Spec, opts LoadOptions) (*Located, error) {
-	loc, err := ff.Locate(spec)
+	loc, err := ff.LocateCtx(ctx, spec)
 	if err != nil {
 		return nil, err
 	}
@@ -75,7 +78,7 @@ func LoadFilesWithOptions(ctx context.Context, cfg any, loc *Located, opts LoadO
 	if err != nil {
 		return err
 	}
-	mapping, err := loc.ExpandMapping()
+	mapping, err := loc.ExpandMappingCtx(ctx)
 	if err != nil {
 		return err
 	}
@@ -85,7 +88,7 @@ func LoadFilesWithOptions(ctx context.Context, cfg any, loc *Located, opts LoadO
 		for j < len(files) && files[j].typ == files[i].typ {
 			j++
 		}
-		if err := parseFiles(ctx, cfg, mapping, opts, files[i].typ, files[i:j]); err != nil {
+		if err := parseFiles(ctx, cfg, loc.FS, mapping, opts, files[i].typ, files[i:j]); err != nil {
 			return &parseError{err}
 		}
 		i = j
@@ -161,30 +164,38 @@ func (l *Located) ConfigFiles(order string) ([]string, error) {
 	return names, nil
 }
 
-func parseFiles(ctx context.Context, cfg any, mapping func(string) string, opts LoadOptions, typ FileType, files []parseFile) error {
+func parseFiles(ctx context.Context, cfg any, fsys file.FS, mapping func(string) string, opts LoadOptions, typ FileType, files []parseFile) error {
 	names := make([]string, len(files))
 	for i, f := range files {
 		names[i] = f.name
 	}
 	if typ == FileTypeJSON {
-		return parseJSONFiles(ctx, cfg, mapping, opts.JSON, names...)
+		return parseJSONFiles(ctx, cfg, fsys, mapping, opts.JSON, names...)
 	}
-	return parseYAMLFiles(ctx, cfg, mapping, opts.YAML, names...)
+	return parseYAMLFiles(ctx, cfg, fsys, mapping, opts.YAML, names...)
 }
 
-func parseYAMLFiles(ctx context.Context, cfg any, mapping func(string) string, opts []cmdyaml.Option, files ...string) error {
+func parseYAMLFiles(ctx context.Context, cfg any, fsys file.FS, mapping func(string) string, opts []cmdyaml.Option, files ...string) error {
 	if len(files) == 0 {
 		return nil
 	}
-	all := append([]cmdyaml.Option{cmdyaml.WithStrictFields(true), cmdyaml.WithExpandMapping(mapping)}, opts...)
+	all := []cmdyaml.Option{cmdyaml.WithStrictFields(true), cmdyaml.WithExpandMapping(mapping)}
+	if rfs := readFileFS(fsys); rfs != nil {
+		all = append(all, cmdyaml.WithFS(rfs))
+	}
+	all = append(all, opts...)
 	return cmdyaml.NewParser(all...).ParseFiles(ctx, cfg, files...)
 }
 
-func parseJSONFiles(ctx context.Context, cfg any, mapping func(string) string, opts []cmdjson.Option, files ...string) error {
+func parseJSONFiles(ctx context.Context, cfg any, fsys file.FS, mapping func(string) string, opts []cmdjson.Option, files ...string) error {
 	if len(files) == 0 {
 		return nil
 	}
-	all := append([]cmdjson.Option{cmdjson.WithStrictFields(true), cmdjson.WithExpandMapping(mapping)}, opts...)
+	all := []cmdjson.Option{cmdjson.WithStrictFields(true), cmdjson.WithExpandMapping(mapping)}
+	if rfs := readFileFS(fsys); rfs != nil {
+		all = append(all, cmdjson.WithFS(rfs))
+	}
+	all = append(all, opts...)
 	return cmdjson.NewParser(all...).ParseFiles(ctx, cfg, files...)
 }
 
@@ -204,11 +215,61 @@ func parseJSONFiles(ctx context.Context, cfg any, mapping func(string) string, o
 //	...
 //	if err := unresolved.Err(); err != nil { ... }
 func (l *Located) ExpandMapping(then ...func(string) string) (func(string) string, error) {
+	return l.ExpandMappingCtx(context.Background(), then...)
+}
+
+// ExpandMappingCtx is like ExpandMapping, reading environment variable files
+// from l.FS when set (defaulting to local files when l.FS is nil).
+func (l *Located) ExpandMappingCtx(ctx context.Context, then ...func(string) string) (func(string) string, error) {
 	vars := &envfile.Variables{}
-	for _, file := range l.Env {
-		if err := vars.MergeFile(file); err != nil {
-			return nil, fmt.Errorf("read environment variables from %v: %w", file, err)
+	for _, filename := range l.Env {
+		if l.FS != nil {
+			data, err := readFSFile(ctx, l.FS, filename)
+			if err != nil {
+				return nil, fmt.Errorf("read environment variables from %v: %w", filename, err)
+			}
+			if err := vars.Merge(bytes.NewReader(data)); err != nil {
+				return nil, fmt.Errorf("read environment variables from %v: %w", filename, err)
+			}
+			continue
+		}
+		if err := vars.MergeFile(filename); err != nil {
+			return nil, fmt.Errorf("read environment variables from %v: %w", filename, err)
 		}
 	}
 	return envfile.ChainMapping(append([]func(string) string{envfile.ExpandingMapping(vars)}, then...)...), nil
+}
+
+func readFSFile(ctx context.Context, fsys file.FS, filename string) ([]byte, error) {
+	if rfs, ok := fsys.(file.ReadFileFS); ok {
+		return rfs.ReadFileCtx(ctx, filename)
+	}
+	f, err := fsys.OpenCtx(ctx, filename)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(f)
+}
+
+// readFileFS returns fsys as a file.ReadFileFS, adapting one that can only be
+// opened, or nil if fsys is nil.
+func readFileFS(fsys file.FS) file.ReadFileFS {
+	switch f := fsys.(type) {
+	case nil:
+		return nil
+	case file.ReadFileFS:
+		return f
+	}
+	return openReader{fsys}
+}
+
+type openReader struct{ file.FS }
+
+func (r openReader) ReadFile(name string) ([]byte, error) {
+	return r.ReadFileCtx(context.Background(), name)
+}
+
+func (r openReader) ReadFileCtx(ctx context.Context, name string) ([]byte, error) {
+	return readFSFile(ctx, r.FS, name)
 }

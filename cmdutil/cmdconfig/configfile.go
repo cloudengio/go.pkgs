@@ -5,11 +5,16 @@
 package cmdconfig
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"cloudeng.io/file"
+	"cloudeng.io/file/localfs"
 )
 
 // SearchPath returns the search path for configuration files for the
@@ -117,18 +122,36 @@ func dedup(dirs []string) []string {
 //
 // The suffixes play no part when name is an absolute path: such a name is
 // used exactly as given, so /dir/name is never tested for as /dir/name.yaml.
-func LocateFilePath(name, path string, suffixes ...string) string {
-	if filepath.IsAbs(name) {
-		return locateAbsConfigFile(name)
+func LocateFilePath(name, searchPath string, suffixes ...string) string {
+	return LocateFilePathCtx(context.Background(), nil, name, filepath.SplitList(searchPath), suffixes...)
+}
+
+// LocateFilePathCtx searches for the first configuration file that matches
+// name in dirs using fsys (defaulting to localfs.New() when fsys is nil).
+// For non-local filesystems (fsys.Scheme() != "file"), slash-separated paths
+// and URI prefixes (e.g. "s3://bucket/dir") are preserved rather than passed
+// through filepath.Join.
+func LocateFilePathCtx(ctx context.Context, fsys file.FS, name string, dirs []string, suffixes ...string) string {
+	if fsys == nil {
+		fsys = localfs.New()
+	}
+	local := fsys.Scheme() == "file"
+	if isAbsConfigPath(name, local) {
+		return locateAbsConfigFileCtx(ctx, fsys, name)
 	}
 	base, suffixes := baseAndSuffixes(name, suffixes)
-	subdir, leaf := filepath.Split(base)
-	for _, dir := range filepath.SplitList(path) {
+	var subdir, leaf string
+	if local {
+		subdir, leaf = filepath.Split(base)
+	} else {
+		subdir, leaf = path.Split(base)
+	}
+	for _, dir := range dirs {
 		for _, prefix := range []string{"", "."} {
 			for _, suffix := range suffixes {
-				file := filepath.Join(dir, subdir, prefix+leaf+suffix)
-				if _, err := os.Stat(file); err == nil {
-					return file
+				candidate := joinConfigPath(dir, subdir, prefix+leaf+suffix, local)
+				if _, err := fsys.Stat(ctx, candidate); err == nil {
+					return candidate
 				}
 			}
 		}
@@ -136,10 +159,28 @@ func LocateFilePath(name, path string, suffixes ...string) string {
 	return ""
 }
 
-func locateAbsConfigFile(name string) string {
-	fi, err := os.Stat(name)
+func isAbsConfigPath(name string, local bool) bool {
+	if local {
+		return filepath.IsAbs(name)
+	}
+	return strings.HasPrefix(name, "/") || strings.Index(name, "://") > 0
+}
+
+func joinConfigPath(dir, subdir, file string, local bool) string {
+	if local {
+		return filepath.Join(dir, subdir, file)
+	}
+	rel := path.Join(subdir, file)
+	if dir == "" || dir == "." {
+		return rel
+	}
+	return strings.TrimRight(dir, "/") + "/" + strings.TrimLeft(rel, "/")
+}
+
+func locateAbsConfigFileCtx(ctx context.Context, fsys file.FS, name string) string {
+	fi, err := fsys.Stat(ctx, name)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if fsys.IsNotExist(err) {
 			return ""
 		}
 		// Return the path so callers get the underlying error when they open/read it.
@@ -189,10 +230,19 @@ func LocateFiles(appDir string, suffixes []string, names ...string) (files, miss
 // using the specified search path and suffixes. It returns the files that
 // were found, in the order their names were supplied, and the names that
 // were not found.
-func LocateFilesPath(path string, suffixes []string, names ...string) (files, missing []string) {
+func LocateFilesPath(searchPath string, suffixes []string, names ...string) (files, missing []string) {
+	return LocateFilesPathCtx(context.Background(), nil, filepath.SplitList(searchPath), suffixes, names...)
+}
+
+// LocateFilesPathCtx searches for each of the named configuration files in
+// dirs using fsys (defaulting to localfs.New() when nil) and suffixes.
+func LocateFilesPathCtx(ctx context.Context, fsys file.FS, dirs, suffixes []string, names ...string) (files, missing []string) {
+	if fsys == nil {
+		fsys = localfs.New()
+	}
 	for _, name := range names {
-		if file := LocateFilePath(name, path, suffixes...); len(file) > 0 {
-			files = append(files, file)
+		if f := LocateFilePathCtx(ctx, fsys, name, dirs, suffixes...); len(f) > 0 {
+			files = append(files, f)
 		} else {
 			missing = append(missing, name)
 		}
@@ -400,8 +450,15 @@ func (f *FilesFlag) LocateFilesPath(typ FileType, ignoreDefault bool, path strin
 type Spec struct {
 	// Path is the search path for the files, in the form expected by
 	// filepath.SplitList, see SearchPath and SearchPathFor. It defaults to the
-	// current directory.
+	// current directory. Ignored if Dirs is non-empty.
 	Path string
+	// Dirs specifies the search directories/prefixes directly without splitting
+	// on os.PathListSeparator, which is necessary for URI paths such as
+	// "s3://bucket/prefix" that contain colons.
+	Dirs []string
+	// FS is the filesystem used to locate and read the configuration files.
+	// Defaults to localfs.New() when nil.
+	FS file.FS
 	// EnvVars names, per type of file, an environment variable whose value is
 	// a comma-separated list of files, which are used in place of the defaults
 	// if no files of that type were set in the flag. Files named by the
@@ -411,6 +468,17 @@ type Spec struct {
 	// wanted: the first of those named that is found. Otherwise all of
 	// those named that are found are returned, in the order named.
 	FirstOnly []FileType
+}
+
+func (s Spec) searchDirs() (dirs []string, searchPath string) {
+	if len(s.Dirs) > 0 {
+		return s.Dirs, strings.Join(s.Dirs, string(os.PathListSeparator))
+	}
+	p := s.Path
+	if p == "" {
+		p = "."
+	}
+	return filepath.SplitList(p), p
 }
 
 // Located is the result of locating the files of a FilesFlag.
@@ -424,9 +492,13 @@ type Located struct {
 	Ordered []string
 	// SearchPath is the path that the files were searched for in.
 	SearchPath string
+	// SearchDirs holds the individual search directories/prefixes used.
+	SearchDirs []string
 	// ParseOrder is the order, see LoadOptions.Order, that the files were most
 	// recently loaded with.
 	ParseOrder string
+	// FS is the filesystem used to locate and read the configuration files.
+	FS file.FS
 }
 
 // slot returns the files of the specified type.
@@ -458,35 +530,45 @@ func (l *Located) Files(typ FileType) []string {
 // ones that do not exist are omitted, and it is for the caller to decide
 // whether it is an error for there to be none.
 func (f *FilesFlag) Locate(spec Spec) (*Located, error) {
-	path := spec.Path
-	if path == "" {
-		path = "."
+	return f.LocateCtx(context.Background(), spec)
+}
+
+// LocateCtx is like Locate, passing ctx to spec.FS.Stat when locating files.
+func (f *FilesFlag) LocateCtx(ctx context.Context, spec Spec) (*Located, error) {
+	dirs, searchPath := spec.searchDirs()
+	fsys := spec.FS
+	if fsys == nil {
+		fsys = localfs.New()
 	}
-	loc := &Located{SearchPath: path}
+	loc := &Located{
+		SearchPath: searchPath,
+		SearchDirs: slices.Clone(dirs),
+		FS:         fsys,
+	}
 	for _, typ := range []FileType{FileTypeYAML, FileTypeEnv, FileTypeJSON} {
 		names, specified := f.names(typ, spec)
-		files, missing := LocateFilesPath(path, fileTypeSuffixes[typ], names...)
+		files, missing := LocateFilesPathCtx(ctx, fsys, dirs, fileTypeSuffixes[typ], names...)
 		first := slices.Contains(spec.FirstOnly, typ)
 		switch {
 		case first && len(files) > 0:
 			files = files[:1]
 		case first && specified && len(names) > 0:
-			return nil, notFound(typ, names, path)
+			return nil, notFoundDirs(typ, names, dirs)
 		case !first && specified && len(missing) > 0:
-			return nil, notFound(typ, missing, path)
+			return nil, notFoundDirs(typ, missing, dirs)
 		}
 		*loc.slot(typ) = files
 	}
-	loc.Ordered = f.locateOrdered(path, loc.YAML, loc.JSON)
+	loc.Ordered = f.locateOrderedCtx(ctx, fsys, dirs, loc.YAML, loc.JSON)
 	return loc, nil
 }
 
-// locateOrdered returns the located YAML and JSON files that were named in
+// locateOrderedCtx returns the located YAML and JSON files that were named in
 // the flag, in the order they were named.
-func (f *FilesFlag) locateOrdered(path string, yamlFiles, jsonFiles []string) []string {
+func (f *FilesFlag) locateOrderedCtx(ctx context.Context, fsys file.FS, dirs, yamlFiles, jsonFiles []string) []string {
 	located := slices.Concat(yamlFiles, jsonFiles)
 	suffixes := slices.Concat(fileTypeSuffixes[FileTypeYAML], fileTypeSuffixes[FileTypeJSON])
-	found, _ := LocateFilesPath(path, suffixes, f.ordered.usable(false)...)
+	found, _ := LocateFilesPathCtx(ctx, fsys, dirs, suffixes, f.ordered.usable(false)...)
 	var ordered []string
 	for _, p := range found {
 		if slices.Contains(located, p) && !slices.Contains(ordered, p) {
@@ -516,6 +598,6 @@ func (f *FilesFlag) names(typ FileType, spec Spec) (names []string, specified bo
 	return s.defaults, false
 }
 
-func notFound(typ FileType, names []string, path string) error {
-	return fmt.Errorf("%v file(s) %v not found in any of %v", typ, strings.Join(names, ", "), strings.Join(filepath.SplitList(path), ", "))
+func notFoundDirs(typ FileType, names, dirs []string) error {
+	return fmt.Errorf("%v file(s) %v not found in any of %v", typ, strings.Join(names, ", "), strings.Join(dirs, ", "))
 }

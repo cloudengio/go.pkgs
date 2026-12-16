@@ -6,6 +6,21 @@ import cloudeng.io/cmdutil/cmdjson
 
 
 ## Functions
+### Func Diff
+```go
+func Diff(base, updated any) ([]byte, error)
+```
+Diff returns a formatted JSON object containing only the fields in updated
+that differ from base. Nested JSON objects are diffed recursively;
+slices, scalars, and mismatched types are included in full when unequal.
+Keys present in base but absent from updated, as when an omitempty field is
+cleared, are emitted as the zero value of their type in base, since a null
+does not reset a non-pointer field. Removing a map entry cannot be expressed
+and sets it to its zero value.
+
+base and updated may be Go structs/maps, []byte, or json.RawMessage.
+If there are no differences, Diff returns nil, nil.
+
 ### Func ExpandMappingFromEnvFiles
 ```go
 func ExpandMappingFromEnvFiles(filenames ...string) (func(string) string, error)
