@@ -27,6 +27,14 @@ ErrInvalidParseOrder = errors.New("unsupported parse order")
 ErrInvalidParseOrder is returned, wrapped, for an unsupported
 LoadOptions.Order.
 
+### ErrNoOverrideStore
+```go
+ErrNoOverrideStore = errors.New("cmdconfig: no override store configured")
+
+```
+ErrNoOverrideStore is returned by Store.Update, Store.Reload, and
+Store.Reset when the Store was opened without an objstore.Store.
+
 
 
 ## Functions
@@ -66,7 +74,7 @@ is found an empty string is returned.
 
 ### Func LocateFilePath
 ```go
-func LocateFilePath(name, path string, suffixes ...string) string
+func LocateFilePath(name, searchPath string, suffixes ...string) string
 ```
 LocateFilePath searches for the first configuration file that matches the
 given name in path (as expected by filepath.SplitList). The suffixes are the
@@ -91,6 +99,16 @@ dir/.name are tested for.
 The suffixes play no part when name is an absolute path: such a name is used
 exactly as given, so /dir/name is never tested for as /dir/name.yaml.
 
+### Func LocateFilePathCtx
+```go
+func LocateFilePathCtx(ctx context.Context, fsys file.FS, name string, dirs []string, suffixes ...string) string
+```
+LocateFilePathCtx searches for the first configuration file that matches
+name in dirs using fsys (defaulting to localfs.New() when fsys is nil).
+For non-local filesystems (fsys.Scheme() != "file"), slash-separated paths
+and URI prefixes (e.g. "s3://bucket/dir") are preserved rather than passed
+through filepath.Join.
+
 ### Func LocateFiles
 ```go
 func LocateFiles(appDir string, suffixes []string, names ...string) (files, missing []string)
@@ -102,11 +120,18 @@ their names were supplied, and the names that were not found.
 
 ### Func LocateFilesPath
 ```go
-func LocateFilesPath(path string, suffixes []string, names ...string) (files, missing []string)
+func LocateFilesPath(searchPath string, suffixes []string, names ...string) (files, missing []string)
 ```
 LocateFilesPath searches for each of the named configuration files using the
 specified search path and suffixes. It returns the files that were found,
 in the order their names were supplied, and the names that were not found.
+
+### Func LocateFilesPathCtx
+```go
+func LocateFilesPathCtx(ctx context.Context, fsys file.FS, dirs, suffixes []string, names ...string) (files, missing []string)
+```
+LocateFilesPathCtx searches for each of the named configuration files in
+dirs using fsys (defaulting to localfs.New() when nil) and suffixes.
 
 ### Func SearchPath
 ```go
@@ -343,6 +368,12 @@ whether it is an error for there to be none.
 
 
 ```go
+func (f *FilesFlag) LocateCtx(ctx context.Context, spec Spec) (*Located, error)
+```
+LocateCtx is like Locate, passing ctx to spec.FS.Stat when locating files.
+
+
+```go
 func (f *FilesFlag) LocateFilesPath(typ FileType, ignoreDefault bool, path string) ([]string, []string)
 ```
 LocateFilesPath locates the files of the specified type, in path, returning
@@ -416,9 +447,13 @@ type Located struct {
 	Ordered []string
 	// SearchPath is the path that the files were searched for in.
 	SearchPath string
+	// SearchDirs holds the individual search directories/prefixes used.
+	SearchDirs []string
 	// ParseOrder is the order, see LoadOptions.Order, that the files were most
 	// recently loaded with.
 	ParseOrder string
+	// FS is the filesystem used to locate and read the configuration files.
+	FS file.FS
 }
 ```
 Located is the result of locating the files of a FilesFlag.
@@ -483,9 +518,38 @@ cmdjson.WithExpandMapping:
 
 
 ```go
+func (l *Located) ExpandMappingCtx(ctx context.Context, then ...func(string) string) (func(string) string, error)
+```
+ExpandMappingCtx is like ExpandMapping, reading environment variable files
+from l.FS when set (defaulting to local files when l.FS is nil).
+
+
+```go
 func (l *Located) Files(typ FileType) []string
 ```
 Files returns the files of the specified type.
+
+
+
+
+### Type SaveMode
+```go
+type SaveMode int
+```
+SaveMode controls what Store.Update writes to the override store.
+
+### Constants
+### SaveDiff, SaveFull
+```go
+const (
+	// SaveDiff writes only the JSON fields that differ from the static base
+	// configuration (via cmdjson.Diff), so future changes to unrelated fields
+	// in the static configuration files continue to take effect.
+	SaveDiff SaveMode = iota
+	// SaveFull writes the entire configuration struct as JSON.
+	SaveFull
+)
+```
 
 
 
@@ -495,8 +559,15 @@ Files returns the files of the specified type.
 type Spec struct {
 	// Path is the search path for the files, in the form expected by
 	// filepath.SplitList, see SearchPath and SearchPathFor. It defaults to the
-	// current directory.
+	// current directory. Ignored if Dirs is non-empty.
 	Path string
+	// Dirs specifies the search directories/prefixes directly without splitting
+	// on os.PathListSeparator, which is necessary for URI paths such as
+	// "s3://bucket/prefix" that contain colons.
+	Dirs []string
+	// FS is the filesystem used to locate and read the configuration files.
+	// Defaults to localfs.New() when nil.
+	FS file.FS
 	// EnvVars names, per type of file, an environment variable whose value is
 	// a comma-separated list of files, which are used in place of the defaults
 	// if no files of that type were set in the flag. Files named by the
@@ -509,6 +580,109 @@ type Spec struct {
 }
 ```
 Spec specifies how the files of a FilesFlag are located.
+
+
+### Type Store
+```go
+type Store[T any] struct {
+	// contains filtered or unexported fields
+}
+```
+Store manages a configuration of type T composed of static configuration
+files (loaded via Spec.FS, local or remote) overlaid with dynamic JSON
+overrides persisted in an objstore.Store. It is safe for concurrent use.
+
+### Functions
+
+```go
+func Open[T any](ctx context.Context, ff *FilesFlag, spec Spec, overrideStore objstore.Store, overrideKey string, opts ...StoreOption) (*Store[T], error)
+```
+Open locates and loads the static configuration files named by ff and spec
+(using spec.FS, defaulting to local files), then applies any dynamic JSON
+overrides stored at overrideKey in overrideStore.
+
+If overrideStore is nil, the Store is read-only and Update, Reload,
+and Reset return ErrNoOverrideStore.
+
+
+
+### Methods
+
+```go
+func (s *Store[T]) Get() T
+```
+Get returns a snapshot of the active configuration.
+
+
+```go
+func (s *Store[T]) Located() *Located
+```
+Located returns the Located static configuration files.
+
+
+```go
+func (s *Store[T]) Reload(ctx context.Context) error
+```
+Reload re-reads overrides from the override store and updates the in-memory
+configuration.
+
+
+```go
+func (s *Store[T]) Reset(ctx context.Context) error
+```
+Reset deletes any dynamic overrides from the override store and resets the
+active configuration to the static base.
+
+
+```go
+func (s *Store[T]) Update(ctx context.Context, fn func(*T) error) error
+```
+Update atomically reads the latest overrides from the override store,
+applies them onto the static base configuration, invokes fn(&cfg), validates
+cfg if T implements Validate() error, persists the resulting overrides
+(as a sparse diff by default, or full JSON with WithSaveMode(SaveFull)),
+and updates the in-memory configuration on success. Concurrent calls are
+serialized, and fn may be called more than once, if the update is retried
+because another process changed the overrides, so it must have no effects
+other than on its argument.
+
+T is cloned via encoding/json, so it must round-trip through it: fields
+tagged json:"-", unexported fields, and types that can only be marshaled as
+YAML are lost.
+
+
+
+
+### Type StoreOption
+```go
+type StoreOption func(*storeOptions)
+```
+StoreOption configures a Store opened by Open.
+
+### Functions
+
+```go
+func WithSaveMode(mode SaveMode) StoreOption
+```
+WithSaveMode sets whether Store.Update writes a sparse diff against the
+static base configuration (SaveDiff, the default) or the full configuration
+(SaveFull).
+
+
+```go
+func WithStoreLoadOptions(opts LoadOptions) StoreOption
+```
+WithStoreLoadOptions sets the LoadOptions used when loading the static
+configuration files.
+
+
+```go
+func WithStoreUpdateOptions(opts ...objstore.UpdateOption) StoreOption
+```
+WithStoreUpdateOptions appends objstore.UpdateOptions passed to
+objstore.Update when persisting overrides.
+
+
 
 
 
