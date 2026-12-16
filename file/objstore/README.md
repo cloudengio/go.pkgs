@@ -542,6 +542,31 @@ with equal keys used elsewhere in the process.
 
 
 ```go
+func NewKeyedLocker(opts ...LockOption) Locker
+```
+NewKeyedLocker returns a Locker that provides mutual exclusion on keys using
+an in-process keyed mutex. Its Scope is [ScopeProcess]: it excludes only
+goroutines of this process, and nothing prevents another process, or a tool
+operating on the same storage by other means, from interleaving with it.
+
+It is what a Store whose underlying storage cannot make a read-modify-write
+sequence atomic uses when it has no lock directory to work with, and so
+cannot report [ScopeHost]; such a Store should offer [NewFileLocker] as the
+alternative that widens its Scope.
+
+The lock is the exclusion here, rather than an optimization over one, so by
+default it is the process-wide lock, as for [FromObjectFS]: sharing it is
+what makes the exclusion cover the process when two Stores are constructed
+over the same backend. [WithPrivateLock] gives the returned Locker stripes
+of its own, which is correct only when nothing else in the process reaches
+the same objects.
+
+Keys need not be valid Store keys. No lock may be taken whilst another is
+held: keys are striped, so any two keys may map to one lock, and nesting
+deadlocks whether or not the keys are equal.
+
+
+```go
 func NewLeaseLocker(s Store, prefix string, ttl time.Duration, opts ...LeaseOption) Locker
 ```
 NewLeaseLocker returns a Locker that holds a lease, using Acquire,
