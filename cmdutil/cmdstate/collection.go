@@ -5,6 +5,7 @@
 package cmdstate
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -42,7 +43,7 @@ type Collection[T any] struct {
 
 // NewCollection creates a Collection backed by s under prefix (which may be
 // empty).
-func NewCollection[T any](s objstore.Store, prefix string, opts ...Option[T]) (*Collection[T], error) {
+func NewCollection[T any](s objstore.Store, prefix string, opts ...Option) (*Collection[T], error) {
 	if s == nil {
 		return nil, errors.New("cmdstate: nil objstore.Store")
 	}
@@ -53,10 +54,14 @@ func NewCollection[T any](s objstore.Store, prefix string, opts ...Option[T]) (*
 		}
 		p += "/"
 	}
+	o, err := resolveOptions[T](opts)
+	if err != nil {
+		return nil, err
+	}
 	return &Collection[T]{
 		store:  s,
 		prefix: p,
-		opts:   resolveOptions(opts),
+		opts:   o,
 		locks:  ctxsync.NewKeyedMutex(ctxsync.DefaultStripes),
 		bus:    newBroadcaster[ItemChange[T]](),
 	}, nil
@@ -84,7 +89,7 @@ func (c *Collection[T]) Close() {
 	c.bus.Close()
 }
 
-// Get reads and decodes the item at key.
+// Get reads, decodes and validates the item at key.
 func (c *Collection[T]) Get(ctx context.Context, key string) (T, objstore.Version, error) {
 	var zero T
 	fk, err := c.fullKey(key)
@@ -95,18 +100,15 @@ func (c *Collection[T]) Get(ctx context.Context, key string) (T, objstore.Versio
 	if err != nil {
 		return zero, "", err
 	}
-	var val T
-	if len(raw) > 0 {
-		if err := c.opts.codec.Unmarshal(raw, &val); err != nil {
-			return zero, "", fmt.Errorf("cmdstate: unmarshal %q: %w", key, err)
-		}
+	val, err := decodeValidated(c.opts, key, raw, true)
+	if err != nil {
+		return zero, "", err
 	}
-	applyDefaults(&val)
 	return val, ver, nil
 }
 
 // Put validates and stores val at key (subject to opts) and broadcasts an
-// OpPut event on success.
+// OpPut event, which has no Prev, on success.
 func (c *Collection[T]) Put(ctx context.Context, key, source string, val T, opts objstore.PutOptions) (objstore.Version, error) {
 	fk, err := c.fullKey(key)
 	if err != nil {
@@ -144,7 +146,13 @@ func (c *Collection[T]) Put(ctx context.Context, key, source string, val T, opts
 
 // Update atomically reads the item at key (or initial/zero value if absent),
 // calls fn(&val, exists), validates, persists via objstore.Update, and
-// broadcasts an OpPut event on success.
+// broadcasts an OpPut event on success. A call that leaves an existing item
+// unchanged writes nothing and publishes nothing,.
+//
+// Calls for the same key are serialized, and those for keys that share a lock
+// stripe may be too. fn may be called more than once, if the update is retried
+// because the item changed in the backing store, so it must have no effects
+// other than on its argument, and it must not call methods of c.
 func (c *Collection[T]) Update(ctx context.Context, key, source string, fn func(val *T, exists bool) error) (objstore.Version, error) {
 	fk, err := c.fullKey(key)
 	if err != nil {
@@ -159,9 +167,12 @@ func (c *Collection[T]) Update(ctx context.Context, key, source string, fn func(
 		prevVal   T
 		existed   bool
 		committed T
+		unchanged bool
 	)
 	updateOpts := append([]objstore.UpdateOption{objstore.WithUpdatePerm(c.opts.perm)}, c.opts.updateOpts...)
 	ver, err := objstore.Update(ctx, c.store, fk, func(raw []byte, exists bool) (objstore.UpdateAction, []byte, error) {
+		var zero T
+		prevVal, existed = zero, false
 		cur, derr := decodeOrInitial(c.opts, key, raw, exists)
 		if derr != nil {
 			return objstore.UpdateNone, nil, derr
@@ -184,11 +195,16 @@ func (c *Collection[T]) Update(ctx context.Context, key, source string, fn func(
 		if err != nil {
 			return objstore.UpdateNone, nil, fmt.Errorf("cmdstate: marshal %q: %w", key, err)
 		}
+		if exists && bytes.Equal(raw, payload) {
+			unchanged = true
+			return objstore.UpdateNone, nil, nil
+		}
+		unchanged = false
 		committed = cur
 		return objstore.UpdateWrite, payload, nil
 	}, updateOpts...)
-	if err != nil {
-		return "", err
+	if err != nil || unchanged {
+		return ver, err
 	}
 	c.bus.Publish(ItemChange[T]{
 		Key:     key,
@@ -203,7 +219,8 @@ func (c *Collection[T]) Update(ctx context.Context, key, source string, fn func(
 }
 
 // Delete removes the item at key (subject to ifMatch) and broadcasts an
-// OpDelete event on success.
+// OpDelete event on success. The event has no Prev or Current, and its Version
+// is ifMatch.
 func (c *Collection[T]) Delete(ctx context.Context, key, source string, ifMatch objstore.Version) error {
 	fk, err := c.fullKey(key)
 	if err != nil {

@@ -32,7 +32,16 @@ func (JSONCodec) Unmarshal(data []byte, v any) error {
 }
 
 // Option configures a Store or Collection.
-type Option[T any] func(*options[T])
+type Option func(*rawOptions)
+
+// rawOptions holds the options before they are bound to a state type.
+type rawOptions struct {
+	initial    any
+	hasInitial bool
+	codec      Codec
+	perm       fs.FileMode
+	updateOpts []objstore.UpdateOption
+}
 
 type options[T any] struct {
 	initial    T
@@ -42,13 +51,21 @@ type options[T any] struct {
 	updateOpts []objstore.UpdateOption
 }
 
-func resolveOptions[T any](opts []Option[T]) options[T] {
-	o := options[T]{
+// resolveOptions applies opts and binds the result to T, returning an error if
+// the value given to WithInitial is not a T.
+func resolveOptions[T any](opts []Option) (options[T], error) {
+	r := rawOptions{
 		codec: JSONCodec{},
 		perm:  objstore.DefaultPerm,
 	}
 	for _, fn := range opts {
-		fn(&o)
+		fn(&r)
+	}
+	o := options[T]{
+		hasInitial: r.hasInitial,
+		codec:      r.codec,
+		perm:       r.perm,
+		updateOpts: r.updateOpts,
 	}
 	if o.codec == nil {
 		o.codec = JSONCodec{}
@@ -56,13 +73,22 @@ func resolveOptions[T any](opts []Option[T]) options[T] {
 	if o.perm == 0 {
 		o.perm = objstore.DefaultPerm
 	}
-	return o
+	if r.hasInitial {
+		v, ok := r.initial.(T)
+		if !ok {
+			var zero T
+			return o, fmt.Errorf("cmdstate: WithInitial value is a %T, not a %T", r.initial, zero)
+		}
+		o.initial = v
+	}
+	return o, nil
 }
 
 // WithInitial sets the initial state used when a key does not yet exist in
-// the underlying store (or after Store.Reset).
-func WithInitial[T any](v T) Option[T] {
-	return func(o *options[T]) {
+// the underlying store (or after Store.Reset). v must be of the type of the
+// Store or Collection that it is used with, or Open or NewCollection fail.
+func WithInitial[T any](v T) Option {
+	return func(o *rawOptions) {
 		o.initial = v
 		o.hasInitial = true
 	}
@@ -70,24 +96,24 @@ func WithInitial[T any](v T) Option[T] {
 
 // WithCodec sets the Codec used to serialize and deserialize state values.
 // Defaults to JSONCodec.
-func WithCodec[T any](c Codec) Option[T] {
-	return func(o *options[T]) {
+func WithCodec(c Codec) Option {
+	return func(o *rawOptions) {
 		o.codec = c
 	}
 }
 
 // WithPerm sets the file permissions passed to objstore.PutOptions. Defaults to
 // objstore.DefaultPerm (0600).
-func WithPerm[T any](perm fs.FileMode) Option[T] {
-	return func(o *options[T]) {
+func WithPerm(perm fs.FileMode) Option {
+	return func(o *rawOptions) {
 		o.perm = perm
 	}
 }
 
 // WithUpdateOptions appends objstore.UpdateOption values passed to
 // objstore.Update.
-func WithUpdateOptions[T any](opts ...objstore.UpdateOption) Option[T] {
-	return func(o *options[T]) {
+func WithUpdateOptions(opts ...objstore.UpdateOption) Option {
+	return func(o *rawOptions) {
 		o.updateOpts = append(o.updateOpts, opts...)
 	}
 }
@@ -127,6 +153,20 @@ func initialValue[T any](o options[T], key string) (T, error) {
 		}
 	}
 	applyDefaults(&val)
+	return val, nil
+}
+
+// decodeValidated is decodeOrInitial for state read from the store, which is
+// also validated, since it may predate the current Validate method or have
+// been edited by hand.
+func decodeValidated[T any](o options[T], key string, raw []byte, exists bool) (T, error) {
+	val, err := decodeOrInitial(o, key, raw, exists)
+	if err != nil {
+		return val, err
+	}
+	if err := validateValue(&val); err != nil {
+		return val, fmt.Errorf("cmdstate: stored state %q is invalid: %w", key, err)
+	}
 	return val, nil
 }
 

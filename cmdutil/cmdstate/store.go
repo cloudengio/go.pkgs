@@ -5,6 +5,7 @@
 package cmdstate
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -42,14 +43,17 @@ type Store[T any] struct {
 
 // Open opens a Store backed by s at key, loading existing state if present or
 // initializing from WithInitial / SetDefaults otherwise.
-func Open[T any](ctx context.Context, s objstore.Store, key string, opts ...Option[T]) (*Store[T], error) {
+func Open[T any](ctx context.Context, s objstore.Store, key string, opts ...Option) (*Store[T], error) {
 	if s == nil {
 		return nil, errors.New("cmdstate: nil objstore.Store")
 	}
 	if err := objstore.ValidateKey(key); err != nil {
 		return nil, err
 	}
-	o := resolveOptions(opts)
+	o, err := resolveOptions[T](opts)
+	if err != nil {
+		return nil, err
+	}
 	st := &Store[T]{
 		store: s,
 		key:   key,
@@ -107,12 +111,20 @@ func (s *Store[T]) Close() {
 // Update atomically reads the latest state from the backing objstore.Store,
 // invokes fn(&state), validates via Validate() error if implemented, persists
 // the updated state via objstore.Update, updates the in-memory snapshot, and
-// publishes a Change[T] to subscribers.
+// publishes a Change[T] to subscribers. A call that leaves the state unchanged
+// writes nothing and publishes nothing.
+//
+// Calls are serialized. fn may be called more than once, if the update is
+// retried because the state changed in the backing store, so it must have no
+// effects other than on its argument, and it must not call methods of s.
 func (s *Store[T]) Update(ctx context.Context, source string, fn func(*T) error) error {
 	s.updateMu.Lock()
 	defer s.updateMu.Unlock()
 
-	var committed T
+	var (
+		committed T
+		unchanged bool
+	)
 	updateOpts := append([]objstore.UpdateOption{objstore.WithUpdatePerm(s.opts.perm)}, s.opts.updateOpts...)
 	ver, err := objstore.Update(ctx, s.store, s.key, func(raw []byte, exists bool) (objstore.UpdateAction, []byte, error) {
 		candidate, err := decodeOrInitial(s.opts, s.key, raw, exists)
@@ -129,10 +141,15 @@ func (s *Store[T]) Update(ctx context.Context, source string, fn func(*T) error)
 		if err != nil {
 			return objstore.UpdateNone, nil, fmt.Errorf("cmdstate: marshal %q: %w", s.key, err)
 		}
+		if exists && bytes.Equal(raw, payload) {
+			unchanged = true
+			return objstore.UpdateNone, nil, nil
+		}
+		unchanged = false
 		committed = candidate
 		return objstore.UpdateWrite, payload, nil
 	}, updateOpts...)
-	if err != nil {
+	if err != nil || unchanged {
 		return err
 	}
 
@@ -212,7 +229,7 @@ func (s *Store[T]) loadFromStore(ctx context.Context) (T, objstore.Version, erro
 		var zero T
 		return zero, "", fmt.Errorf("cmdstate: get %q: %w", s.key, err)
 	}
-	val, err := decodeOrInitial(s.opts, s.key, raw, true)
+	val, err := decodeValidated(s.opts, s.key, raw, true)
 	if err != nil {
 		var zero T
 		return zero, "", err

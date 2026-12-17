@@ -41,9 +41,11 @@ func (op Op) String() string {
 	}
 }
 
-// broadcaster wraps patterns.PubSub with a mutex around Publish so all
-// subscribers observe events in the same total order without requiring a
-// background forwarding goroutine.
+// broadcaster wraps patterns.PubSub with a mutex around Publish so that all
+// subscribers observe the events in the order in which Publish was called,
+// without a background forwarding goroutine. That is the commit order only if
+// the callers hold a lock across committing and publishing, as Store and
+// Collection do.
 type broadcaster[E any] struct {
 	mu sync.Mutex
 	ps *patterns.PubSub[E]

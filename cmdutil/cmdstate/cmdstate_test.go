@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -52,7 +53,7 @@ func TestStoreLifecycleAndPubSub(t *testing.T) {
 	ctx := t.Context()
 	backing := objstore.NewMemory()
 
-	st, err := cmdstate.Open(ctx, backing, "ui/state.json",
+	st, err := cmdstate.Open[uiState](ctx, backing, "ui/state.json",
 		cmdstate.WithInitial(uiState{Selected: 1, History: []string{"init"}}),
 	)
 	if err != nil {
@@ -102,7 +103,7 @@ func TestStoreLifecycleAndPubSub(t *testing.T) {
 func TestStoreReopen(t *testing.T) {
 	ctx := t.Context()
 	backing := objstore.NewMemory()
-	st, err := cmdstate.Open(ctx, backing, "ui/state.json",
+	st, err := cmdstate.Open[uiState](ctx, backing, "ui/state.json",
 		cmdstate.WithInitial(uiState{Selected: 1, History: []string{"init"}}),
 	)
 	if err != nil {
@@ -132,7 +133,7 @@ func TestStoreReloadAndReset(t *testing.T) {
 	ctx := t.Context()
 	backing := objstore.NewMemory()
 
-	st, err := cmdstate.Open(ctx, backing, "ui/state.json",
+	st, err := cmdstate.Open[uiState](ctx, backing, "ui/state.json",
 		cmdstate.WithInitial(uiState{Selected: 1, History: []string{"init"}}),
 	)
 	if err != nil {
@@ -222,5 +223,64 @@ func TestStoreLocalstoreAndCoalescing(t *testing.T) {
 		case <-deadline:
 			t.Fatal("never observed final coalesced state Selected == 55")
 		}
+	}
+}
+
+func TestOptionsTypeMismatchAndNoOpUpdate(t *testing.T) {
+	ctx := t.Context()
+	if _, err := cmdstate.Open[uiState](ctx, objstore.NewMemory(), "k", cmdstate.WithInitial("not a uiState")); err == nil {
+		t.Error("expected an error for a WithInitial value of the wrong type")
+	}
+	st, err := cmdstate.Open[uiState](ctx, objstore.NewMemory(), "k", cmdstate.WithPerm(0o600))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	sub := st.Subscribe(ctx, 4)
+	defer st.Unsubscribe(sub)
+	set := func(s *uiState) error { s.Selected = 3; return nil }
+	if err := st.Update(ctx, "t", set); err != nil {
+		t.Fatal(err)
+	}
+	mustRecv(t, sub.C())
+	ver := st.Version()
+	if err := st.Update(ctx, "t", set); err != nil {
+		t.Fatal(err)
+	}
+	if st.Version() != ver {
+		t.Error("a no-op update changed the version")
+	}
+	select {
+	case ev := <-sub.C():
+		t.Errorf("unexpected event for a no-op update: %+v", ev)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+type checkedItem struct{ N int }
+
+func (c *checkedItem) Validate() error {
+	if c.N < 0 {
+		return errors.New("negative")
+	}
+	return nil
+}
+
+func TestInvalidStoredState(t *testing.T) {
+	ctx := t.Context()
+	backing := objstore.NewMemory()
+	if _, err := backing.Put(ctx, "k", []byte(`{"N": -1}`), objstore.PutOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cmdstate.Open[checkedItem](ctx, backing, "k"); err == nil || !strings.Contains(err.Error(), "invalid") {
+		t.Errorf("Open: got %v", err)
+	}
+	col, err := cmdstate.NewCollection[checkedItem](backing, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer col.Close()
+	if _, _, err := col.Get(ctx, "k"); err == nil {
+		t.Error("Get: expected an error for invalid stored state")
 	}
 }
