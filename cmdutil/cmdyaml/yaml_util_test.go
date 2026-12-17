@@ -12,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -1446,4 +1447,158 @@ type badMarshaler struct{}
 
 func (badMarshaler) MarshalYAML() (any, error) {
 	return nil, errors.New("cannot marshal")
+}
+
+func TestWithAppendSequences(t *testing.T) {
+	type nestedCfg struct {
+		Items []string `yaml:"items"`
+		Name  string   `yaml:"name"`
+	}
+	type config struct {
+		List   []string            `yaml:"list"`
+		Groups map[string][]string `yaml:"groups"`
+		Nested nestedCfg           `yaml:"nested"`
+	}
+
+	dir := t.TempDir()
+	f1 := filepath.Join(dir, "one.yaml")
+	f2 := filepath.Join(dir, "two.yaml")
+	if err := os.WriteFile(f1, []byte(`
+variables:
+  root: /repo
+list:
+  - a
+  - b
+groups:
+  g1: [x]
+nested:
+  name: first
+  items: [one]
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f2, []byte(`
+list:
+  - ${root}/c
+groups:
+  g1: [y]
+  g2: [z]
+nested:
+  name: second
+  items: [two]
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var cfg config
+	p := cmdyaml.NewParser(
+		cmdyaml.WithStrictFields(true),
+		cmdyaml.WithYAMLVariables("variables"),
+		cmdyaml.WithAppendSequences(),
+	)
+	if err := p.ParseFiles(context.Background(), &cfg, f1, f2); err != nil {
+		t.Fatalf("ParseFiles failed: %v", err)
+	}
+	if !slices.Equal(cfg.List, []string{"a", "b", "/repo/c"}) {
+		t.Errorf("List mismatch: %v", cfg.List)
+	}
+	if !slices.Equal(cfg.Groups["g1"], []string{"x", "y"}) || !slices.Equal(cfg.Groups["g2"], []string{"z"}) {
+		t.Errorf("Groups mismatch: %v", cfg.Groups)
+	}
+	if cfg.Nested.Name != "second" || !slices.Equal(cfg.Nested.Items, []string{"one", "two"}) {
+		t.Errorf("Nested mismatch: %+v", cfg.Nested)
+	}
+}
+
+type appendCfg struct {
+	Base  []string       `yaml:"base"`
+	Other []string       `yaml:"other"`
+	N     int            `yaml:"n"`
+	S     string         `yaml:"s"`
+	M     map[string]int `yaml:"m"`
+}
+
+func TestAppendSequencesCases(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		init  appendCfg
+		opts  []cmdyaml.Option
+		specs []string
+		want  appendCfg
+	}{
+		{name: "single", specs: []string{"base: [a]\n"}, want: appendCfg{Base: []string{"a"}}},
+		{
+			name:  "scalars-replaced",
+			specs: []string{"n: 1\ns: x\n", "n: 2\n"},
+			want:  appendCfg{N: 2, S: "x"},
+		},
+		{
+			name:  "maps-merged",
+			specs: []string{"m: {a: 1}\n", "m: {b: 2}\n"},
+			want:  appendCfg{M: map[string]int{"a": 1, "b": 2}},
+		},
+		{
+			name:  "alias-not-shared",
+			specs: []string{"base: &l [a]\nother: *l\n", "base: [b]\n"},
+			want:  appendCfg{Base: []string{"a", "b"}, Other: []string{"a"}},
+		},
+		{
+			name:  "anchor-across-specs",
+			specs: []string{"x: &a [p]\nbase: *a\n", "other: *a\n"},
+			opts:  []cmdyaml.Option{cmdyaml.WithStrictFields(true)},
+			want:  appendCfg{Base: []string{"p"}, Other: []string{"p"}},
+		},
+		{
+			name:  "existing-slice-replaced",
+			init:  appendCfg{Base: []string{"d"}},
+			specs: []string{"base: [a]\n", "base: [b]\n"},
+			want:  appendCfg{Base: []string{"a", "b"}},
+		},
+		{
+			name:  "sequence-merge",
+			opts:  []cmdyaml.Option{cmdyaml.WithSequenceMerge("<<")},
+			specs: []string{"base: [a]\n", "base: [b]\n"},
+			want:  appendCfg{Base: []string{"a", "b"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := tc.init
+			specs := make([][]byte, len(tc.specs))
+			for i, s := range tc.specs {
+				specs[i] = []byte(s)
+			}
+			opts := append([]cmdyaml.Option{cmdyaml.WithAppendSequences()}, tc.opts...)
+			if err := cmdyaml.NewParser(opts...).Parse(&cfg, specs...); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(cfg, tc.want) {
+				t.Errorf("got %+v, want %+v", cfg, tc.want)
+			}
+		})
+	}
+}
+
+func TestAppendSequencesErrors(t *testing.T) {
+	dir := t.TempDir()
+	ok := filepath.Join(dir, "ok.yaml")
+	bad := filepath.Join(dir, "bad.yaml")
+	if err := os.WriteFile(ok, []byte("base: [a]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bad, []byte("\n\nn: notanint\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := appendCfg{Base: []string{"d"}}
+	err := cmdyaml.NewParser(cmdyaml.WithAppendSequences(), cmdyaml.WithStrictFields(true)).ParseFiles(context.Background(), &cfg, ok, bad)
+	if err == nil || !strings.Contains(err.Error(), bad) || !strings.Contains(err.Error(), "line 3") {
+		t.Errorf("error does not refer to the file and line: %v", err)
+	}
+	if !reflect.DeepEqual(cfg, appendCfg{Base: []string{"d"}}) {
+		t.Errorf("cfg was modified: %+v", cfg)
+	}
+
+	err = cmdyaml.NewParser(cmdyaml.WithAppendSequences(), cmdyaml.WithStrictFields(true)).Parse(&cfg, []byte("base: [a]\n"), []byte("\nbogus: 1\n"))
+	if err == nil || !strings.Contains(err.Error(), "bogus") || !strings.Contains(err.Error(), "line 2") {
+		t.Errorf("unknown field error: %v", err)
+	}
 }
