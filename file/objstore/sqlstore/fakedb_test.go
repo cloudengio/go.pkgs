@@ -35,6 +35,35 @@ type engine struct {
 	// Setting it to rewrite the row stands in for another client writing
 	// between a Take's read and its delete.
 	beforeDelete func(e *engine, key string)
+	// execErr, if set, is consulted before each statement is executed and
+	// any error it returns is returned in place of executing it.
+	execErr func(query string) error
+	// foldCase and truncateKeys make the engine behave as a table that does
+	// not meet the store's requirements would: a case insensitive key
+	// column, or one that silently truncates keys to truncateKeys bytes.
+	foldCase     bool
+	truncateKeys int
+	// execs records every statement executed, in order.
+	execs []string
+}
+
+// k returns key as the engine compares it.
+func (e *engine) k(key string) string {
+	if e.foldCase {
+		key = strings.ToLower(key)
+	}
+	return key
+}
+
+// stored returns key as the engine stores it, which a truncating column
+// does on write but not when comparing a parameter, as MySQL does outside
+// strict mode.
+func (e *engine) stored(key string) string {
+	key = e.k(key)
+	if e.truncateKeys > 0 && len(key) > e.truncateKeys {
+		key = key[:e.truncateKeys]
+	}
+	return key
 }
 
 type engineRow struct {
@@ -116,15 +145,25 @@ func (c *fakeConn) ExecContext(ctx context.Context, query string, args []driver.
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	a := values(args)
 	c.e.mu.Lock()
 	defer c.e.mu.Unlock()
+	if c.e.execErr != nil {
+		if err := c.e.execErr(query); err != nil {
+			return nil, err
+		}
+	}
+	c.e.execs = append(c.e.execs, query)
+	return c.exec(query, values(args))
+}
+
+// exec applies a statement, c.e.mu being held.
+func (c *fakeConn) exec(query string, a []driver.Value) (driver.Result, error) {
 	switch {
 	case strings.HasPrefix(query, "CREATE TABLE"):
 		return fakeResult(0), nil
 	case strings.Contains(query, "INSERT IGNORE"), strings.Contains(query, "DO NOTHING"):
 		// insert if absent: key, value, version.
-		key := asString(a[0])
+		key := c.e.stored(asString(a[0]))
 		if _, ok := c.e.rows[key]; ok {
 			return fakeResult(0), nil
 		}
@@ -132,11 +171,11 @@ func (c *fakeConn) ExecContext(ctx context.Context, query string, args []driver.
 		return fakeResult(1), nil
 	case strings.Contains(query, "ON DUPLICATE KEY UPDATE"), strings.Contains(query, "DO UPDATE SET"):
 		// upsert: key, value, version.
-		c.e.rows[asString(a[0])] = engineRow{value: asBytes(a[1]), version: asString(a[2])}
+		c.e.rows[c.e.stored(asString(a[0]))] = engineRow{value: asBytes(a[1]), version: asString(a[2])}
 		return fakeResult(1), nil
 	case strings.HasPrefix(query, "UPDATE "):
 		// update if match: value, version, key, ifMatch.
-		key, ifMatch := asString(a[2]), asString(a[3])
+		key, ifMatch := c.e.k(asString(a[2])), asString(a[3])
 		cur, ok := c.e.rows[key]
 		if !ok || cur.version != ifMatch {
 			return fakeResult(0), nil
@@ -144,7 +183,7 @@ func (c *fakeConn) ExecContext(ctx context.Context, query string, args []driver.
 		c.e.rows[key] = engineRow{value: asBytes(a[0]), version: asString(a[1])}
 		return fakeResult(1), nil
 	case strings.HasPrefix(query, "DELETE "):
-		key := asString(a[0])
+		key := c.e.k(asString(a[0]))
 		if c.e.beforeDelete != nil {
 			c.e.beforeDelete(c.e, key)
 		}
@@ -170,7 +209,7 @@ func (c *fakeConn) QueryContext(ctx context.Context, query string, args []driver
 	defer c.e.mu.Unlock()
 	switch {
 	case strings.HasPrefix(query, "SELECT 1 "):
-		if _, ok := c.e.rows[asString(a[0])]; !ok {
+		if _, ok := c.e.rows[c.e.k(asString(a[0]))]; !ok {
 			return &fakeRows{cols: []string{"1"}}, nil
 		}
 		return &fakeRows{cols: []string{"1"}, vals: [][]driver.Value{{int64(1)}}}, nil
@@ -185,7 +224,7 @@ func (c *fakeConn) QueryContext(ctx context.Context, query string, args []driver
 		return c.keyRows(func(string) bool { return true }), nil
 	}
 	// get: key.
-	row, ok := c.e.rows[asString(a[0])]
+	row, ok := c.e.rows[c.e.k(asString(a[0]))]
 	if !ok {
 		return &fakeRows{cols: []string{"value", "version"}}, nil
 	}

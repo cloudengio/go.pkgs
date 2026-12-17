@@ -5,6 +5,7 @@
 package sqlstore
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -23,7 +24,7 @@ type Dialect interface {
 	// from one, eg. "?" or "$1".
 	Placeholder(n int) string
 	// QuoteIdent quotes a single identifier, which the caller has already
-	// checked with ValidateIdent.
+	// checked is a plain identifier.
 	QuoteIdent(ident string) string
 	// KeyType returns the column type for the key, which is the table's
 	// primary key. It must compare and order its values by byte, since
@@ -38,6 +39,13 @@ type Dialect interface {
 	// TimestampType returns the column type, including any default, for the
 	// column that records when a row was last written.
 	TimestampType() string
+	// CurrentTimestamp returns the expression the store writes to that
+	// column.
+	CurrentTimestamp() string
+	// IsConflict reports whether err is the database refusing a statement or
+	// a commit because of a concurrent transaction, such that retrying it
+	// may succeed: a serialization failure or a deadlock.
+	IsConflict(err error) bool
 	// InsertIfAbsent returns a statement that inserts a row unless one with
 	// the same key exists, reporting that case as zero rows affected rather
 	// than as a duplicate key error. Doing so is what keeps the Store from
@@ -53,7 +61,9 @@ type Dialect interface {
 func MySQL() Dialect { return mysql{} }
 
 // Postgres returns the Dialect for PostgreSQL 9.5 and later, which includes
-// Aurora PostgreSQL and Aurora DSQL.
+// Aurora PostgreSQL and Aurora DSQL. DSQL's optimistic concurrency control
+// reports a conflict at commit, as SQLSTATE 40001 with an OC000 or OC001
+// message, which IsConflict recognizes.
 func Postgres() Dialect { return postgres{} }
 
 type mysql struct{}
@@ -78,23 +88,51 @@ func (mysql) ValueType() string { return "LONGBLOB" }
 func (mysql) VersionType() string { return "BINARY(32)" }
 
 func (mysql) TimestampType() string {
-	return "TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6)"
+	return "TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)"
+}
+
+func (mysql) CurrentTimestamp() string { return "CURRENT_TIMESTAMP(6)" }
+
+// IsConflict recognizes a deadlock (1213) or lock wait timeout (1205). The
+// driver's error type cannot be named without depending on the driver, so
+// its message, "Error 1213 (40001): ...", is matched instead; a SQLState
+// method is also honoured, for drivers that provide one.
+func (mysql) IsConflict(err error) bool {
+	if err == nil {
+		return false
+	}
+	if code, ok := sqlState(err); ok {
+		return code == "40001"
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "Error 1213 ") || strings.Contains(msg, "Error 1205 ")
 }
 
 // InsertIfAbsent uses INSERT IGNORE, which reports a duplicate key as zero
 // rows affected. It ignores other errors that are also demotable to warnings,
 // but every column here is NOT NULL and typed to hold what is written, so a
 // row that is silently not inserted can only be one whose key exists.
-func (mysql) InsertIfAbsent(t table, ph func(int) string) string {
-	return fmt.Sprintf("INSERT IGNORE INTO %s (%s, %s, %s) VALUES (%s, %s, %s)",
-		t.name, t.key, t.value, t.version, ph(1), ph(2), ph(3))
+func (d mysql) InsertIfAbsent(t table, ph func(int) string) string {
+	return "INSERT IGNORE" + insert(t, ph, d.CurrentTimestamp())
 }
 
-func (mysql) Upsert(t table, ph func(int) string) string {
-	return fmt.Sprintf("INSERT INTO %s (%s, %s, %s) VALUES (%s, %s, %s) "+
-		"ON DUPLICATE KEY UPDATE %s = VALUES(%s), %s = VALUES(%s)",
-		t.name, t.key, t.value, t.version, ph(1), ph(2), ph(3),
-		t.value, t.value, t.version, t.version)
+func (d mysql) Upsert(t table, ph func(int) string) string {
+	set := fmt.Sprintf("%s = VALUES(%s), %s = VALUES(%s)", t.value, t.value, t.version, t.version)
+	if t.updated != "" {
+		set += fmt.Sprintf(", %s = VALUES(%s)", t.updated, t.updated)
+	}
+	return "INSERT" + insert(t, ph, d.CurrentTimestamp()) + " ON DUPLICATE KEY UPDATE " + set
+}
+
+// insert returns the part of an INSERT that follows the verb: the table, the
+// columns and their values, with the updated column if the schema has one.
+func insert(t table, ph func(int) string, now string) string {
+	if t.updated == "" {
+		return fmt.Sprintf(" INTO %s (%s, %s, %s) VALUES (%s, %s, %s)",
+			t.name, t.key, t.value, t.version, ph(1), ph(2), ph(3))
+	}
+	return fmt.Sprintf(" INTO %s (%s, %s, %s, %s) VALUES (%s, %s, %s, %s)",
+		t.name, t.key, t.value, t.version, t.updated, ph(1), ph(2), ph(3), now)
 }
 
 type postgres struct{}
@@ -107,8 +145,9 @@ func (postgres) QuoteIdent(ident string) string {
 	return `"` + strings.ReplaceAll(ident, `"`, `""`) + `"`
 }
 
-// KeyType returns TEXT, which compares by byte in any encoding Postgres
-// supports, since LIKE is not defined for BYTEA. n is unused: Postgres has no
+// KeyType returns TEXT, since LIKE is not defined for BYTEA. Equality on TEXT
+// is by byte whatever the collation, which is what keys require; ordering
+// follows the collation, but nothing depends on it. n is unused: Postgres has no
 // index key length limit that a declared length would serve.
 func (postgres) KeyType(int) string { return "TEXT" }
 
@@ -120,15 +159,36 @@ func (postgres) TimestampType() string {
 	return "TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP"
 }
 
-func (postgres) InsertIfAbsent(t table, ph func(int) string) string {
-	return fmt.Sprintf("INSERT INTO %s (%s, %s, %s) VALUES (%s, %s, %s) "+
-		"ON CONFLICT (%s) DO NOTHING",
-		t.name, t.key, t.value, t.version, ph(1), ph(2), ph(3), t.key)
+func (postgres) CurrentTimestamp() string { return "CURRENT_TIMESTAMP" }
+
+// IsConflict recognizes serialization_failure (40001), which is also how
+// DSQL reports an optimistic concurrency conflict, and deadlock_detected
+// (40P01), using the SQLState method that both pgx's *pgconn.PgError and
+// lib/pq's *pq.Error provide.
+func (postgres) IsConflict(err error) bool {
+	code, ok := sqlState(err)
+	return ok && (code == "40001" || code == "40P01")
 }
 
-func (postgres) Upsert(t table, ph func(int) string) string {
-	return fmt.Sprintf("INSERT INTO %s (%s, %s, %s) VALUES (%s, %s, %s) "+
-		"ON CONFLICT (%s) DO UPDATE SET %s = EXCLUDED.%s, %s = EXCLUDED.%s",
-		t.name, t.key, t.value, t.version, ph(1), ph(2), ph(3),
-		t.key, t.value, t.value, t.version, t.version)
+// sqlState returns the SQLSTATE of err, if anything in its chain reports one.
+func sqlState(err error) (string, bool) {
+	var se interface{ SQLState() string }
+	if errors.As(err, &se) {
+		return se.SQLState(), true
+	}
+	return "", false
+}
+
+func (d postgres) InsertIfAbsent(t table, ph func(int) string) string {
+	return "INSERT" + insert(t, ph, d.CurrentTimestamp()) +
+		fmt.Sprintf(" ON CONFLICT (%s) DO NOTHING", t.key)
+}
+
+func (d postgres) Upsert(t table, ph func(int) string) string {
+	set := fmt.Sprintf("%s = EXCLUDED.%s, %s = EXCLUDED.%s", t.value, t.value, t.version, t.version)
+	if t.updated != "" {
+		set += fmt.Sprintf(", %s = EXCLUDED.%s", t.updated, t.updated)
+	}
+	return "INSERT" + insert(t, ph, d.CurrentTimestamp()) +
+		fmt.Sprintf(" ON CONFLICT (%s) DO UPDATE SET %s", t.key, set)
 }
