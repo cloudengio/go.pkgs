@@ -178,6 +178,23 @@ Option configures a Parser.
 ### Functions
 
 ```go
+func WithAppendSequences() Option
+```
+WithAppendSequences causes Parse and ParseFiles to append the elements of
+sequences (lists) with the same key in later specs/files to those of earlier
+ones, instead of replacing them. Mappings are merged by key and any other
+value, such as a scalar, is replaced by the later one. A merge key (<<) is
+treated as an ordinary key, and aliases are expanded before merging so that
+appending to one sequence does not change another that was an alias for it.
+
+The specs are decoded into cfg once all of them have been merged, so a slice
+already in cfg is replaced by the merged result rather than appended to,
+and cfg is not modified if any spec is invalid. Each spec is also decoded on
+its own to report errors against its file and line, so custom unmarshalers
+may be called twice.
+
+
+```go
 func WithExpandMapping(fn func(string) string) Option
 ```
 WithExpandMapping expands ${VAR} and $VAR references in the spec using fn

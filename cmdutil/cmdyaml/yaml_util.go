@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -109,10 +110,29 @@ func WithSequenceMerge(mergeKey string) Option {
 	}
 }
 
+// WithAppendSequences causes Parse and ParseFiles to append the elements of
+// sequences (lists) with the same key in later specs/files to those of earlier
+// ones, instead of replacing them. Mappings are merged by key and any other
+// value, such as a scalar, is replaced by the later one. A merge key (<<) is
+// treated as an ordinary key, and aliases are expanded before merging so that
+// appending to one sequence does not change another that was an alias for it.
+//
+// The specs are decoded into cfg once all of them have been merged, so a
+// slice already in cfg is replaced by the merged result rather than appended
+// to, and cfg is not modified if any spec is invalid. Each spec is also
+// decoded on its own to report errors against its file and line, so custom
+// unmarshalers may be called twice.
+func WithAppendSequences() Option {
+	return func(opts *parserOptions) {
+		opts.appendSequences = true
+	}
+}
+
 type parserOptions struct {
 	strict           bool
 	variablesMapName string
 	seqMergeKey      string
+	appendSequences  bool
 	fs               file.ReadFileFS
 	expandMappings   []func(string) string
 	expandEnv        func(string) string
@@ -254,14 +274,14 @@ func (p *Parser) Parse(cfg any, specs ...[]byte) error {
 	if len(specs) == 0 {
 		return fmt.Errorf("no config specs provided")
 	}
-	ps := newParseState(p.strict, p.variablesMapName, p.seqMergeKey)
+	ps := newParseState(p.strict, p.variablesMapName, p.seqMergeKey, p.appendSequences)
 	for _, spec := range specs {
 		spec = p.expand(spec)
 		if err := ps.parse("", spec, cfg); err != nil {
 			return err
 		}
 	}
-	return nil
+	return ps.finish(cfg)
 }
 
 // ParseFiles reads and merges the YAML contents of each named file into cfg.
@@ -272,7 +292,7 @@ func (p *Parser) ParseFiles(ctx context.Context, cfg any, filenames ...string) e
 	if len(filenames) == 0 {
 		return fmt.Errorf("no config files specified")
 	}
-	ps := newParseState(p.strict, p.variablesMapName, p.seqMergeKey)
+	ps := newParseState(p.strict, p.variablesMapName, p.seqMergeKey, p.appendSequences)
 	for _, filename := range filenames {
 		if len(filename) == 0 {
 			return fmt.Errorf("one of the filenames in %v is empty", filenames)
@@ -286,7 +306,7 @@ func (p *Parser) ParseFiles(ctx context.Context, cfg any, filenames ...string) e
 			return err
 		}
 	}
-	return nil
+	return ps.finish(cfg)
 }
 
 // ParseConfigs merges the YAML content of each spec into cfg. Specs are
@@ -321,16 +341,19 @@ type parseState struct {
 	strict           bool
 	variablesMapName string
 	seqMergeKey      string
+	appendSequences  bool
 	anchors          map[string]anchorNode
 	order            []string
 	variables        *Variables
+	mergedDoc        *yaml.Node
 }
 
-func newParseState(strict bool, variablesMapName, seqMergeKey string) *parseState {
+func newParseState(strict bool, variablesMapName, seqMergeKey string, appendSequences bool) *parseState {
 	p := &parseState{
 		strict:           strict,
 		variablesMapName: variablesMapName,
 		seqMergeKey:      seqMergeKey,
+		appendSequences:  appendSequences,
 		anchors:          map[string]anchorNode{},
 		order:            []string{},
 	}
@@ -421,6 +444,10 @@ func (p *parseState) parse(filename string, spec []byte, cfg any) error {
 	// Recompute lineAdjustment from the actual preamble bytes used.
 	expanded, lineAdjustment := p.expandPreamble(preamble, decodeSpec)
 
+	if p.appendSequences {
+		return p.mergeStream(cfg, filename, lineAdjustment, decodeSpec, expanded, len(preamble) > 0)
+	}
+
 	dec := yaml.NewDecoder(bytes.NewReader(expanded))
 	dec.KnownFields(p.strict)
 
@@ -432,34 +459,172 @@ func (p *parseState) parse(filename string, spec []byte, cfg any) error {
 		if err == nil {
 			continue
 		}
-		if len(p.anchors) == 0 && p.variablesMapName == "" {
-			return errorWithSource(filename, lineAdjustment, decodeSpec, err)
+		if err := p.filterDecodeErr(filename, lineAdjustment, decodeSpec, err); err != nil {
+			return err
 		}
+	}
+	return nil
+}
 
-		yerr, ok := errors.AsType[*yaml.TypeError](err)
-		if !ok {
-			return errorWithSource(filename, lineAdjustment, decodeSpec, err)
-		}
-
-		var remaining []string
-		for _, errStr := range yerr.Errors {
-			matches := unknownFieldRE.FindStringSubmatch(errStr)
-			if len(matches) == 2 {
-				fieldName := matches[1]
-				if _, ok := p.anchors[fieldName]; ok {
-					continue
-				}
-				if fieldName == p.variablesMapName {
-					continue
-				}
+func (p *parseState) filterDecodeErr(filename string, lineAdjustment int, decodeSpec []byte, err error) error {
+	if len(p.anchors) == 0 && p.variablesMapName == "" {
+		return errorWithSource(filename, lineAdjustment, decodeSpec, err)
+	}
+	yerr, ok := errors.AsType[*yaml.TypeError](err)
+	if !ok {
+		return errorWithSource(filename, lineAdjustment, decodeSpec, err)
+	}
+	var remaining []string
+	for _, errStr := range yerr.Errors {
+		matches := unknownFieldRE.FindStringSubmatch(errStr)
+		if len(matches) == 2 {
+			fieldName := matches[1]
+			if _, ok := p.anchors[fieldName]; ok {
+				continue
 			}
-			remaining = append(remaining, errStr)
+			if fieldName == p.variablesMapName {
+				continue
+			}
 		}
+		remaining = append(remaining, errStr)
+	}
+	if len(remaining) > 0 {
+		yerr.Errors = remaining
+		return errorWithSource(filename, lineAdjustment, decodeSpec, yerr)
+	}
+	return nil
+}
 
-		if len(remaining) > 0 {
-			yerr.Errors = remaining
-			return errorWithSource(filename, lineAdjustment, decodeSpec, yerr)
+// mergeStream validates the spec against cfg's type, to report errors against
+// its own file and lines, and merges its documents into p.mergedDoc.
+// If hasPreamble is set the first document is the preamble of anchors and
+// variables from earlier specs, see withPreamble, and is not merged.
+func (p *parseState) mergeStream(cfg any, filename string, lineAdjustment int, decodeSpec, expanded []byte, hasPreamble bool) error {
+	if err := p.validateSpec(cfg, filename, lineAdjustment, decodeSpec, expanded); err != nil {
+		return err
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(expanded))
+	skip := hasPreamble
+	for {
+		var doc yaml.Node
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			return nil
 		}
+		if err != nil {
+			return errorWithSource(filename, lineAdjustment, decodeSpec, err)
+		}
+		if skip {
+			skip = false
+			continue
+		}
+		if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 {
+			continue
+		}
+		doc.Content[0] = cloneNode(doc.Content[0])
+		if p.mergedDoc == nil {
+			p.mergedDoc = &doc
+		} else {
+			p.mergedDoc.Content[0] = mergeYAMLNodes(p.mergedDoc.Content[0], doc.Content[0])
+		}
+	}
+}
+
+// validateSpec decodes the spec into a new value of the type of cfg, so that
+// any errors refer to the spec rather than to the merged document.
+func (p *parseState) validateSpec(cfg any, filename string, lineAdjustment int, decodeSpec, expanded []byte) error {
+	rv := reflect.ValueOf(cfg)
+	if rv.Kind() != reflect.Pointer || rv.IsNil() {
+		return nil
+	}
+	scratch := reflect.New(rv.Type().Elem()).Interface()
+	dec := yaml.NewDecoder(bytes.NewReader(expanded))
+	dec.KnownFields(p.strict)
+	for {
+		err := dec.Decode(scratch)
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			if err := p.filterDecodeErr(filename, lineAdjustment, decodeSpec, err); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// cloneNode returns a deep copy of n in which aliases are replaced by copies
+// of the nodes that they refer to and anchors are dropped.
+func cloneNode(n *yaml.Node) *yaml.Node {
+	if n == nil {
+		return nil
+	}
+	if n.Kind == yaml.AliasNode && n.Alias != nil {
+		return cloneNode(n.Alias)
+	}
+	c := *n
+	c.Anchor = ""
+	c.Content = make([]*yaml.Node, len(n.Content))
+	for i, ch := range n.Content {
+		c.Content[i] = cloneNode(ch)
+	}
+	return &c
+}
+
+// mergeYAMLNodes merges src into dst, which it modifies: mappings are merged
+// by key, sequences are concatenated and any other node is replaced by src.
+func mergeYAMLNodes(dst, src *yaml.Node) *yaml.Node {
+	if dst == nil {
+		return src
+	}
+	if src == nil {
+		return dst
+	}
+	if dst.Kind == yaml.SequenceNode && src.Kind == yaml.SequenceNode {
+		dst.Content = append(dst.Content, src.Content...)
+		return dst
+	}
+	if dst.Kind != yaml.MappingNode || src.Kind != yaml.MappingNode {
+		return src
+	}
+	idxByKey := make(map[string]int, len(dst.Content)/2)
+	for i := 0; i+1 < len(dst.Content); i += 2 {
+		if dst.Content[i].Kind == yaml.ScalarNode {
+			idxByKey[nodeKey(dst.Content[i])] = i + 1
+		}
+	}
+	for i := 0; i+1 < len(src.Content); i += 2 {
+		k, v := src.Content[i], src.Content[i+1]
+		if k.Kind == yaml.ScalarNode {
+			if valIdx, ok := idxByKey[nodeKey(k)]; ok {
+				dst.Content[valIdx] = mergeYAMLNodes(dst.Content[valIdx], v)
+				continue
+			}
+			idxByKey[nodeKey(k)] = len(dst.Content) + 1
+		}
+		dst.Content = append(dst.Content, k, v)
+	}
+	return dst
+}
+
+// nodeKey identifies a scalar mapping key by its type and value, so that 1
+// and "1" are different keys.
+func nodeKey(k *yaml.Node) string {
+	return k.ShortTag() + "\x00" + k.Value
+}
+
+func (p *parseState) finish(cfg any) error {
+	if !p.appendSequences || p.mergedDoc == nil {
+		return nil
+	}
+	mergedBytes, err := yaml.Marshal(p.mergedDoc)
+	if err != nil {
+		return err
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(mergedBytes))
+	dec.KnownFields(p.strict)
+	if err := dec.Decode(cfg); err != nil && !errors.Is(err, io.EOF) {
+		return p.filterDecodeErr("", 0, mergedBytes, err)
 	}
 	return nil
 }
