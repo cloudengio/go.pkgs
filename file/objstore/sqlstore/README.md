@@ -89,8 +89,8 @@ type Dialect interface {
 	// checked is a plain identifier.
 	QuoteIdent(ident string) string
 	// KeyType returns the column type for the key, which is the table's
-	// primary key. It must compare and order its values by byte, since
-	// object keys are case sensitive and MySQL's default collation is not.
+	// primary key. It must compare its values by byte, since object keys
+	// are case sensitive and MySQL's default collation is not.
 	// n is the maximum key length in bytes.
 	KeyType(n int) string
 	// ValueType returns the column type for the object's contents.
@@ -273,11 +273,11 @@ func (s *Store) Check(ctx context.Context) (err error)
 Check verifies, by writing, reading, listing and deleting probe objects
 under CheckPrefix, that the table meets the requirements that Schema
 documents and that can be observed: that it exists with the named columns,
-that keys differing only in case are distinct, that a key of KeyLength bytes
-is stored without truncation, that values of arbitrary bytes are returned
-unchanged and that a duplicate key is refused. It is intended for a table
-created by something other than CreateTableDDL, and is best run once at
-startup rather than per request.
+that keys differing only in case or trailing space are distinct,
+that a key of KeyLength bytes is stored without truncation, that values of
+arbitrary bytes are returned unchanged and that a duplicate key is refused.
+It is intended for a table created by something other than CreateTableDDL,
+and is best run once at startup rather than per request.
 
 The probe objects are deleted before it returns, unless the database fails
 while it runs.
@@ -352,8 +352,9 @@ instead, typically a transaction, so that the store's writes commit or roll
 back with the caller's own. The Store it is called on is unchanged.
 
 Within a transaction, a conflict that the database reports aborts the
-transaction on most engines, so retrying it is the caller's business,
-by retrying the transaction: Take's own retries can then only fail.
+transaction on some engines, Postgres for one, so retrying it is then the
+caller's business, by retrying the transaction: Take's own retries can only
+fail.
 
 
 

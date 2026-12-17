@@ -130,6 +130,8 @@ func TestIsConflict(t *testing.T) {
 		{my, errors.New("Error 1205 (HY000): Lock wait timeout exceeded"), true},
 		{my, errors.New("Error 1062 (23000): Duplicate entry"), false},
 		{my, sqlStateError("40001"), true},
+		{my, sqlStateError("HY000"), false},
+		{my, fmt.Errorf("%w: Error 1205 (HY000): Lock wait timeout", sqlStateError("HY000")), true},
 		{my, nil, false},
 	} {
 		if got := tc.dialect.IsConflict(tc.err); got != tc.want {
@@ -298,5 +300,44 @@ func TestCheckRefusesNonconformingTables(t *testing.T) {
 	s, _ := newStore(t, sqlstore.Postgres(), withKeyLength(20))
 	if err := s.Check(ctx); err == nil || !strings.Contains(err.Error(), "too short") {
 		t.Errorf("Check with a 20 byte key length: got %v", err)
+	}
+}
+
+// A conflict the database reports while Check runs is a failure to check, not
+// evidence about the table: it must not be read as a key collision or as the
+// refusal of a duplicate key, whichever probe it hits.
+func TestCheckTransientConflict(t *testing.T) {
+	ctx := t.Context()
+	// The five probes are written by the first five inserts and the
+	// duplicate is the sixth.
+	for _, n := range []int{1, 3, 6} {
+		t.Run(fmt.Sprintf("insert%d", n), func(t *testing.T) {
+			s, e := newStore(t, sqlstore.Postgres(), sqlstore.DefaultSchema())
+			inserts := 0
+			e.execErr = func(q string) error {
+				if strings.HasPrefix(q, "INSERT") {
+					if inserts++; inserts == n {
+						return sqlStateError("40001")
+					}
+				}
+				return nil
+			}
+			err := s.Check(ctx)
+			if err == nil {
+				t.Fatal("Check succeeded despite a conflict")
+			}
+			var se sqlStateError
+			if !errors.As(err, &se) {
+				t.Errorf("Check: %v does not wrap the driver's error", err)
+			}
+			for _, msg := range []string{"collides", "duplicate key was not refused"} {
+				if strings.Contains(err.Error(), msg) {
+					t.Errorf("Check: %v misreads a conflict as %q", err, msg)
+				}
+			}
+			if len(e.rows) != 0 {
+				t.Errorf("Check left %d rows: %v", len(e.rows), e.rows)
+			}
+		})
 	}
 }

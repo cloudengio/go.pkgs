@@ -27,8 +27,8 @@ type Dialect interface {
 	// checked is a plain identifier.
 	QuoteIdent(ident string) string
 	// KeyType returns the column type for the key, which is the table's
-	// primary key. It must compare and order its values by byte, since
-	// object keys are case sensitive and MySQL's default collation is not.
+	// primary key. It must compare its values by byte, since object keys
+	// are case sensitive and MySQL's default collation is not.
 	// n is the maximum key length in bytes.
 	KeyType(n int) string
 	// ValueType returns the column type for the object's contents.
@@ -96,13 +96,13 @@ func (mysql) CurrentTimestamp() string { return "CURRENT_TIMESTAMP(6)" }
 // IsConflict recognizes a deadlock (1213) or lock wait timeout (1205). The
 // driver's error type cannot be named without depending on the driver, so
 // its message, "Error 1213 (40001): ...", is matched instead; a SQLState
-// method is also honoured, for drivers that provide one.
+// method reporting 40001 is also honoured, for drivers that provide one.
 func (mysql) IsConflict(err error) bool {
 	if err == nil {
 		return false
 	}
-	if code, ok := sqlState(err); ok {
-		return code == "40001"
+	if code, ok := sqlState(err); ok && code == "40001" {
+		return true
 	}
 	msg := err.Error()
 	return strings.Contains(msg, "Error 1213 ") || strings.Contains(msg, "Error 1205 ")
@@ -147,8 +147,8 @@ func (postgres) QuoteIdent(ident string) string {
 
 // KeyType returns TEXT, since LIKE is not defined for BYTEA. Equality on TEXT
 // is by byte whatever the collation, which is what keys require; ordering
-// follows the collation, but nothing depends on it. n is unused: Postgres has no
-// index key length limit that a declared length would serve.
+// follows the collation, but nothing depends on it. n is unused: Postgres
+// has no index key length limit that a declared length would serve.
 func (postgres) KeyType(int) string { return "TEXT" }
 
 func (postgres) ValueType() string { return "BYTEA" }

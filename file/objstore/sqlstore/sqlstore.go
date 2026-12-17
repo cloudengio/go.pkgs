@@ -220,8 +220,9 @@ func New(c Conn, d Dialect, schema Schema, opts ...Option) (*Store, error) {
 // back with the caller's own. The Store it is called on is unchanged.
 //
 // Within a transaction, a conflict that the database reports aborts the
-// transaction on most engines, so retrying it is the caller's business, by
-// retrying the transaction: Take's own retries can then only fail.
+// transaction on some engines, Postgres for one, so retrying it is then the
+// caller's business, by retrying the transaction: Take's own retries can
+// only fail.
 func (s *Store) With(c Conn) *Store {
 	cp := *s
 	cp.conn = c
@@ -339,13 +340,23 @@ func (s *Store) CreateTable(ctx context.Context) error {
 	return nil
 }
 
+// errPrecondition identifies a conditional write refused because its
+// precondition was not met, as opposed to one the database failed with a
+// conflict, both of which satisfy errors.Is(err, objstore.ErrConflict).
+var errPrecondition = errors.New("precondition not met")
+
+type preconditionError struct{ error }
+
+func (e preconditionError) Unwrap() error      { return e.error }
+func (preconditionError) Is(target error) bool { return target == errPrecondition }
+
 // CheckPrefix is the key prefix under which Check writes its probe objects.
 const CheckPrefix = "sqlstore-check/"
 
 // Check verifies, by writing, reading, listing and deleting probe objects
 // under CheckPrefix, that the table meets the requirements that Schema
 // documents and that can be observed: that it exists with the named columns,
-// that keys differing only in case are distinct, that a key of KeyLength
+// that keys differing only in case or trailing space are distinct, that a key of KeyLength
 // bytes is stored without truncation, that values of arbitrary bytes are
 // returned unchanged and that a duplicate key is refused. It is intended for
 // a table created by something other than CreateTableDDL, and is best run
@@ -376,6 +387,7 @@ func (s *Store) Check(ctx context.Context) (err error) {
 	}{
 		{prefix + "a", []byte("lower")},
 		{prefix + "A", []byte("upper")},
+		{prefix + "a ", []byte("padded")},
 		{prefix + "bytes", value},
 		{long, []byte("long")},
 	}
@@ -384,7 +396,7 @@ func (s *Store) Check(ctx context.Context) (err error) {
 	}()
 	for _, p := range probes {
 		if _, err := s.Put(ctx, p.key, p.value, objstore.PutOptions{IfAbsent: true}); err != nil {
-			if errors.Is(err, objstore.ErrConflict) {
+			if errors.Is(err, errPrecondition) {
 				return fmt.Errorf("sqlstore: check: %s: %q collides with an existing key: "+
 					"keys must compare by byte at full length", s.t.name, p.key)
 			}
@@ -405,19 +417,32 @@ func (s *Store) Check(ctx context.Context) (err error) {
 				"keys must compare by byte and values must hold arbitrary bytes", s.t.name, p.key)
 		}
 	}
-	if _, err := s.Put(ctx, probes[0].key, nil, objstore.PutOptions{IfAbsent: true}); !errors.Is(err, objstore.ErrConflict) {
+	return s.checkDuplicateAndList(ctx, prefix, probes[0].key, len(probes))
+}
+
+// checkDuplicateAndList is the final part of Check: that writing an existing
+// key is refused, and that all of the n probe objects are listed.
+func (s *Store) checkDuplicateAndList(ctx context.Context, prefix, dup string, n int) error {
+	_, err := s.Put(ctx, dup, nil, objstore.PutOptions{IfAbsent: true})
+	switch {
+	case errors.Is(err, errPrecondition):
+	case errors.Is(err, objstore.ErrConflict):
+		// The database failed with a conflict, which says nothing about
+		// the table.
+		return fmt.Errorf("sqlstore: check: %s: %w", s.t.name, err)
+	default:
 		return fmt.Errorf("sqlstore: check: %s: a duplicate key was not refused (%v): "+
 			"the key column must be the primary key or unique", s.t.name, err)
 	}
-	n := 0
+	listed := 0
 	for _, err := range s.List(ctx, prefix) {
 		if err != nil {
 			return fmt.Errorf("sqlstore: check: %s: %w", s.t.name, err)
 		}
-		n++
+		listed++
 	}
-	if n != len(probes) {
-		return fmt.Errorf("sqlstore: check: %s: listing found %d of the %d probe objects", s.t.name, n, len(probes))
+	if listed != n {
+		return fmt.Errorf("sqlstore: check: %s: listing found %d of the %d probe objects", s.t.name, listed, n)
 	}
 	return nil
 }
@@ -535,7 +560,7 @@ func (s *Store) Put(ctx context.Context, key string, data []byte, opts objstore.
 		// The precondition was not met: the row existed for IfAbsent, or did
 		// not exist or held another version for IfMatch. Both are ErrConflict,
 		// as objstore.PutOptions.Check reports them.
-		return "", objstore.ConflictError(key, "precondition not met")
+		return "", preconditionError{objstore.ConflictError(key, "precondition not met")}
 	}
 	return version, nil
 }
@@ -698,6 +723,7 @@ func escapeLike(prefix string) string {
 
 // err annotates a database failure with the operation and key, preserving it
 // for errors.Is and errors.As.
+//
 // A failure the dialect reports as a conflict also wraps objstore.ErrConflict.
 func (s *Store) err(op, key string, err error) error {
 	if s.dialect.IsConflict(err) {
