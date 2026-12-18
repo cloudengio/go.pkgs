@@ -273,16 +273,6 @@ UnmarshalBinary implements encoding.BinaryUnmarshaler.
 
 
 
-### Type ObjectFS
-```go
-type ObjectFS = objstore.ObjectFS
-```
-ObjectFS represents a writeable object store.
-
-Deprecated: use cloudeng.io/file/objstore.ObjectFS. This alias will be
-removed once its remaining users have migrated.
-
-
 ### Type ReadFileFS
 ```go
 type ReadFileFS interface {
