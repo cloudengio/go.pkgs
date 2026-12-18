@@ -167,6 +167,13 @@ exists, it will be overwritten.
 
 
 ```go
+func (ims *InMemoryKeyStore) Clear()
+```
+Clear zeroes the tokens of all of the keys in the store and removes them.
+Tokens previously returned by Info.Token are copies and are not affected.
+
+
+```go
 func (ims *InMemoryKeyStore) Delete(user, id string)
 ```
 Delete removes a key from the store by its user and ID.
@@ -512,6 +519,99 @@ Stop is called.
 ```go
 func (u *KeyStoreUpdater) Stop(ctx context.Context)
 ```
+
+
+
+
+### Type ObjectFS
+```go
+type ObjectFS struct {
+	// contains filtered or unexported fields
+}
+```
+ObjectFS stores objects as the keys of an InMemoryKeyStore that is kept,
+as YAML, in a single item of a file.ReadFileFS and file.ReadWriteFileFS,
+such as a keychain item. By default an object's path is the ID of a key
+with no user; with WithUserInPath it is "<user>/<id>", so that keys
+with commonly used IDs, eg. "github", can be stored for more than one
+user. An object's contents are the key's token. ObjectFS implements
+cloudeng.io/file/objstore.ObjectFS, and is intended to be used with
+objstore.FromObjectFS to keep a small number of secrets, eg. OAuth 2.0
+refresh tokens, in one keychain item.
+
+Every operation reads the whole item, and Put, Delete and DeleteAll write it
+back. These read-modify-write cycles are serialized for all ObjectFS values
+in the process that use the same item, but not across processes. Keys in the
+item that cannot be named by a path, those with a user by default and those
+without one with WithUserInPath, are preserved but are not visible through
+ObjectFS.
+
+### Functions
+
+```go
+func NewObjectFS(item string, ro file.ReadFileFS, rw file.ReadWriteFileFS, opts ...ObjectFSOption) *ObjectFS
+```
+NewObjectFS returns an ObjectFS that stores objects in item. Reads use ro,
+or rw if ro is nil; writes use rw. Either may be nil, in which case the
+operations that need it return an error.
+
+
+
+### Methods
+
+```go
+func (o *ObjectFS) Delete(ctx context.Context, path string) error
+```
+Delete implements objstore.ObjectFS. It returns an error wrapping
+fs.ErrNotExist if there is no object at path.
+
+
+```go
+func (o *ObjectFS) DeleteAll(ctx context.Context, prefix string) error
+```
+DeleteAll implements objstore.ObjectFS. It deletes the objects whose paths
+start with prefix; with WithUserInPath, "alice/" deletes all of alice's
+keys.
+
+
+```go
+func (o *ObjectFS) EnsurePrefix(context.Context, string, fs.FileMode) error
+```
+EnsurePrefix implements objstore.ObjectFS; it does nothing since objects are
+not stored in a hierarchy.
+
+
+```go
+func (o *ObjectFS) Get(ctx context.Context, path string) ([]byte, error)
+```
+Get implements objstore.ObjectFS. It returns an error wrapping
+fs.ErrNotExist if there is no object at path.
+
+
+```go
+func (o *ObjectFS) Put(ctx context.Context, path string, _ fs.FileMode, data []byte) error
+```
+Put implements objstore.ObjectFS. The permissions are ignored. data is not
+modified.
+
+
+
+
+### Type ObjectFSOption
+```go
+type ObjectFSOption func(*ObjectFS)
+```
+ObjectFSOption represents an option to NewObjectFS.
+
+### Functions
+
+```go
+func WithUserInPath() ObjectFSOption
+```
+WithUserInPath names objects by "<user>/<id>": the path's first element
+is the key's user, and the remainder, which may contain further slashes,
+its ID. A path without a non-empty user and ID is rejected with an error
+wrapping fs.ErrInvalid.
 
 
 
