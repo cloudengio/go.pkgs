@@ -13,7 +13,6 @@ require (
 )
 
 require (
-	cloudeng.io/os v0.0.0-20261217172529-15308d7c549f // indirect
 	cloudeng.io/sys v0.0.0-20261217172529-15308d7c549f // indirect
 	golang.org/x/sync v0.25.0 // indirect
 )
