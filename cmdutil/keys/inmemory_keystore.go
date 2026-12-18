@@ -332,6 +332,17 @@ func (ims *InMemoryKeyStore) WriteYAML(ctx context.Context, wfs file.WriteFileFS
 	return wfs.WriteFileCtx(ctx, name, data, perm)
 }
 
+// Clear zeroes the tokens of all of the keys in the store and removes them.
+// Tokens previously returned by Info.Token are copies and are not affected.
+func (ims *InMemoryKeyStore) Clear() {
+	ims.mu.Lock()
+	defer ims.mu.Unlock()
+	for k, v := range ims.keys {
+		clear(v.token)
+		delete(ims.keys, k)
+	}
+}
+
 func (ims *InMemoryKeyStore) Keys() []Info {
 	return ims.getSortedKeys()
 }
