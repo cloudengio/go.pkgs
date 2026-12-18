@@ -210,3 +210,105 @@ func TestInMemoryKeyStoreClear(t *testing.T) {
 		t.Errorf("Clear changed a previously returned token: %q", tok.Value())
 	}
 }
+
+// underUser places every path under user, to run the objstore.Store
+// conformance tests, whose keys need not contain a slash, over an
+// ObjectFS created with WithUserInPath.
+type underUser struct {
+	*keys.ObjectFS
+	user string
+}
+
+func (u underUser) Get(ctx context.Context, path string) ([]byte, error) {
+	return u.ObjectFS.Get(ctx, u.user+"/"+path)
+}
+
+func (u underUser) Put(ctx context.Context, path string, perm fs.FileMode, data []byte) error {
+	return u.ObjectFS.Put(ctx, u.user+"/"+path, perm, data)
+}
+
+func (u underUser) Delete(ctx context.Context, path string) error {
+	return u.ObjectFS.Delete(ctx, u.user+"/"+path)
+}
+
+func (u underUser) DeleteAll(ctx context.Context, prefix string) error {
+	return u.ObjectFS.DeleteAll(ctx, u.user+"/"+prefix)
+}
+
+func TestObjectFSStoreUserInPath(t *testing.T) {
+	objstoretest.Run(t, func(t *testing.T) objstore.Store {
+		return objstore.FromObjectFS(underUser{keys.NewObjectFS(t.Name(), nil, newItemFS(), keys.WithUserInPath()), "alice"})
+	})
+}
+
+// With WithUserInPath, keys with the same ID are kept for each user.
+// readItem returns the InMemoryKeyStore stored in item.
+func readItem(t *testing.T, ifs *itemFS, item string) *keys.InMemoryKeyStore {
+	t.Helper()
+	ims := keys.NewInMemoryKeyStore()
+	if err := ims.ReadYAML(t.Context(), ifs, item); err != nil {
+		t.Fatal(err)
+	}
+	return ims
+}
+
+func TestObjectFSUserInPath(t *testing.T) {
+	ctx := t.Context()
+	ifs := newItemFS()
+	ofs := keys.NewObjectFS("item", nil, ifs, keys.WithUserInPath())
+	for path, value := range map[string]string{
+		"alice/github":    "a-gh",
+		"bob/github":      "b-gh",
+		"alice/gmail":     "a-gm",
+		"alice/dir/token": "a-dir",
+	} {
+		if err := ofs.Put(ctx, path, 0600, []byte(value)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Keys without a user are not visible, and are preserved.
+	if err := keys.NewObjectFS("item", nil, ifs).Put(ctx, "github", 0600, []byte("none")); err != nil {
+		t.Fatal(err)
+	}
+
+	for path, want := range map[string]string{"alice/github": "a-gh", "bob/github": "b-gh", "alice/dir/token": "a-dir"} {
+		if got, err := ofs.Get(ctx, path); err != nil || string(got) != want {
+			t.Errorf("Get(%q) = %q, %v, want %q", path, got, err, want)
+		}
+	}
+	ims := readItem(t, ifs, "item")
+	if ki, ok := ims.GetOwned("alice", "dir/token"); !ok || string(ki.Token().Value()) != "a-dir" {
+		t.Errorf("alice/dir/token is not stored as user alice, ID dir/token: %v %v", ki, ok)
+	}
+
+	if err := ofs.Delete(ctx, "bob/github"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ofs.Get(ctx, "bob/github"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Get after Delete: got %v", err)
+	}
+	if err := ofs.DeleteAll(ctx, "alice/"); err != nil {
+		t.Fatal(err)
+	}
+	ims = readItem(t, ifs, "item")
+	if specs := ims.KeySpecs(); len(specs) != 1 || specs[0] != (keys.KeySpec{ID: "github"}) {
+		t.Errorf("after deleting alice's and bob's keys: %v, want only the key without a user", specs)
+	}
+}
+
+// With WithUserInPath, a path must name both a user and an ID.
+func TestObjectFSUserInPathInvalid(t *testing.T) {
+	ctx := t.Context()
+	ofs := keys.NewObjectFS("item", nil, newItemFS(), keys.WithUserInPath())
+	for _, path := range []string{"github", "/github", "alice/", ""} {
+		if _, err := ofs.Get(ctx, path); !errors.Is(err, fs.ErrInvalid) {
+			t.Errorf("Get(%q): got %v, want fs.ErrInvalid", path, err)
+		}
+		if err := ofs.Put(ctx, path, 0600, []byte("x")); !errors.Is(err, fs.ErrInvalid) {
+			t.Errorf("Put(%q): got %v, want fs.ErrInvalid", path, err)
+		}
+		if err := ofs.Delete(ctx, path); !errors.Is(err, fs.ErrInvalid) {
+			t.Errorf("Delete(%q): got %v, want fs.ErrInvalid", path, err)
+		}
+	}
+}

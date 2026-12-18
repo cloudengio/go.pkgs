@@ -20,8 +20,10 @@ import (
 
 // ObjectFS stores objects as the keys of an InMemoryKeyStore that is kept,
 // as YAML, in a single item of a file.ReadFileFS and file.ReadWriteFileFS,
-// such as a keychain item. An object's path is the ID of a key with no user,
-// and its contents are the key's token. ObjectFS implements
+// such as a keychain item. By default an object's path is the ID of a key
+// with no user; with WithUserInPath it is "<user>/<id>", so that keys with
+// commonly used IDs, eg. "github", can be stored for more than one user. An
+// object's contents are the key's token. ObjectFS implements
 // cloudeng.io/file/objstore.ObjectFS, and is intended to be used with
 // objstore.FromObjectFS to keep a small number of secrets, eg. OAuth 2.0
 // refresh tokens, in one keychain item.
@@ -29,13 +31,26 @@ import (
 // Every operation reads the whole item, and Put, Delete and DeleteAll write
 // it back. These read-modify-write cycles are serialized for all ObjectFS
 // values in the process that use the same item, but not across processes.
-// Keys in the item that have a user are preserved but are not visible
-// through ObjectFS.
+// Keys in the item that cannot be named by a path, those with a user by
+// default and those without one with WithUserInPath, are preserved but are
+// not visible through ObjectFS.
 type ObjectFS struct {
-	item string
-	ro   file.ReadFileFS
-	rw   file.ReadWriteFileFS
-	mu   *sync.Mutex
+	item       string
+	ro         file.ReadFileFS
+	rw         file.ReadWriteFileFS
+	mu         *sync.Mutex
+	userInPath bool
+}
+
+// ObjectFSOption represents an option to NewObjectFS.
+type ObjectFSOption func(*ObjectFS)
+
+// WithUserInPath names objects by "<user>/<id>": the path's first element
+// is the key's user, and the remainder, which may contain further slashes,
+// its ID. A path without a non-empty user and ID is rejected with an error
+// wrapping fs.ErrInvalid.
+func WithUserInPath() ObjectFSOption {
+	return func(o *ObjectFS) { o.userInPath = true }
 }
 
 // itemLocks holds a *sync.Mutex for each item used by an ObjectFS.
@@ -44,9 +59,33 @@ var itemLocks sync.Map
 // NewObjectFS returns an ObjectFS that stores objects in item. Reads use ro,
 // or rw if ro is nil; writes use rw. Either may be nil, in which case the
 // operations that need it return an error.
-func NewObjectFS(item string, ro file.ReadFileFS, rw file.ReadWriteFileFS) *ObjectFS {
+func NewObjectFS(item string, ro file.ReadFileFS, rw file.ReadWriteFileFS, opts ...ObjectFSOption) *ObjectFS {
 	mu, _ := itemLocks.LoadOrStore(item, &sync.Mutex{})
-	return &ObjectFS{item: item, ro: ro, rw: rw, mu: mu.(*sync.Mutex)}
+	o := &ObjectFS{item: item, ro: ro, rw: rw, mu: mu.(*sync.Mutex)}
+	for _, fn := range opts {
+		fn(o)
+	}
+	return o
+}
+
+// spec returns the key named by path.
+func (o *ObjectFS) spec(path string) (KeySpec, error) {
+	if !o.userInPath {
+		return KeySpec{ID: path}, nil
+	}
+	user, id, ok := strings.Cut(path, "/")
+	if !ok || user == "" || id == "" {
+		return KeySpec{}, fmt.Errorf("keys.ObjectFS %q: %q is not of the form <user>/<id>: %w", o.item, path, fs.ErrInvalid)
+	}
+	return KeySpec{User: user, ID: id}, nil
+}
+
+// path returns the path that names ki, and false if there is none.
+func (o *ObjectFS) path(ki Info) (string, bool) {
+	if !o.userInPath {
+		return ki.ID, ki.User == ""
+	}
+	return ki.User + "/" + ki.ID, ki.User != ""
 }
 
 func (o *ObjectFS) read(ctx context.Context) (*InMemoryKeyStore, error) {
@@ -91,6 +130,10 @@ func (o *ObjectFS) write(ctx context.Context, ims *InMemoryKeyStore) error {
 // Get implements objstore.ObjectFS. It returns an error wrapping
 // fs.ErrNotExist if there is no object at path.
 func (o *ObjectFS) Get(ctx context.Context, path string) ([]byte, error) {
+	spec, err := o.spec(path)
+	if err != nil {
+		return nil, err
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	ims, err := o.read(ctx)
@@ -98,7 +141,7 @@ func (o *ObjectFS) Get(ctx context.Context, path string) ([]byte, error) {
 		return nil, err
 	}
 	defer ims.Clear()
-	ki, ok := ims.GetOwned("", path)
+	ki, ok := ims.GetOwned(spec.User, spec.ID)
 	if !ok {
 		return nil, fmt.Errorf("keys.ObjectFS %q: %q: %w", o.item, path, fs.ErrNotExist)
 	}
@@ -108,6 +151,10 @@ func (o *ObjectFS) Get(ctx context.Context, path string) ([]byte, error) {
 // Put implements objstore.ObjectFS. The permissions are ignored. data is
 // not modified.
 func (o *ObjectFS) Put(ctx context.Context, path string, _ fs.FileMode, data []byte) error {
+	spec, err := o.spec(path)
+	if err != nil {
+		return err
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	ims, err := o.read(ctx)
@@ -116,7 +163,7 @@ func (o *ObjectFS) Put(ctx context.Context, path string, _ fs.FileMode, data []b
 	}
 	defer ims.Clear()
 	// NewInfo zeroes the slice it is given, so pass a copy.
-	ims.Add(NewInfo("", path, slices.Clone(data)))
+	ims.Add(NewInfo(spec.User, spec.ID, slices.Clone(data)))
 	return o.write(ctx, ims)
 }
 
@@ -129,6 +176,10 @@ func (o *ObjectFS) EnsurePrefix(context.Context, string, fs.FileMode) error {
 // Delete implements objstore.ObjectFS. It returns an error wrapping
 // fs.ErrNotExist if there is no object at path.
 func (o *ObjectFS) Delete(ctx context.Context, path string) error {
+	spec, err := o.spec(path)
+	if err != nil {
+		return err
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	ims, err := o.read(ctx)
@@ -136,16 +187,18 @@ func (o *ObjectFS) Delete(ctx context.Context, path string) error {
 		return err
 	}
 	defer ims.Clear()
-	ki, ok := ims.GetOwned("", path)
+	ki, ok := ims.GetOwned(spec.User, spec.ID)
 	if !ok {
 		return fmt.Errorf("keys.ObjectFS %q: %q: %w", o.item, path, fs.ErrNotExist)
 	}
 	clear(ki.token)
-	ims.Delete("", path)
+	ims.Delete(spec.User, spec.ID)
 	return o.write(ctx, ims)
 }
 
-// DeleteAll implements objstore.ObjectFS.
+// DeleteAll implements objstore.ObjectFS. It deletes the objects whose
+// paths start with prefix; with WithUserInPath, "alice/" deletes all of
+// alice's keys.
 func (o *ObjectFS) DeleteAll(ctx context.Context, prefix string) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -155,9 +208,9 @@ func (o *ObjectFS) DeleteAll(ctx context.Context, prefix string) error {
 	}
 	defer ims.Clear()
 	for _, ki := range ims.Keys() {
-		if ki.User == "" && strings.HasPrefix(ki.ID, prefix) {
+		if p, ok := o.path(ki); ok && strings.HasPrefix(p, prefix) {
 			clear(ki.token)
-			ims.Delete("", ki.ID)
+			ims.Delete(ki.User, ki.ID)
 		}
 	}
 	return o.write(ctx, ims)
