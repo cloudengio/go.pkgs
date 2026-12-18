@@ -50,7 +50,7 @@ func TestConformance(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			objstoretest.Run(t, func(t *testing.T) objstore.Store {
 				db, _ := newDB(t)
-				s, err := sqlstore.New(db, d)
+				s, err := sqlstore.New(db, d, sqlstore.DefaultSchema())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -76,14 +76,14 @@ func TestScope(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { second.Close() })
-				s1, err := sqlstore.New(db, d)
+				s1, err := sqlstore.New(db, d, sqlstore.DefaultSchema())
 				if err != nil {
 					t.Fatal(err)
 				}
 				if err := s1.CreateTable(t.Context()); err != nil {
 					t.Fatal(err)
 				}
-				s2, err := sqlstore.New(second, d)
+				s2, err := sqlstore.New(second, d, sqlstore.DefaultSchema())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -93,44 +93,45 @@ func TestScope(t *testing.T) {
 	}
 }
 
+// tokenSchema is the configuration that fitting into an existing schema
+// needs: a schema qualified table, renamed columns, no timestamp and a longer
+// key.
+var tokenSchema = sqlstore.Schema{
+	Table:     "accounts.tokens",
+	Key:       "token_id",
+	Value:     "payload",
+	Version:   "etag",
+	KeyLength: 700,
+}
+
 // The DDL and the statements are what a reviewer with the engine's manual to
 // hand must check, so they are asserted in full rather than by substring.
 func TestDDL(t *testing.T) {
 	for _, tc := range []struct {
 		dialect sqlstore.Dialect
-		opts    []sqlstore.Option
+		schema  sqlstore.Schema
 		want    string
 	}{
-		{sqlstore.MySQL(), nil, "CREATE TABLE IF NOT EXISTS `objstore` (\n" +
+		{sqlstore.MySQL(), sqlstore.DefaultSchema(), "CREATE TABLE IF NOT EXISTS `objstore` (\n" +
 			"\t`obj_key` VARBINARY(512) NOT NULL,\n" +
 			"\t`obj_value` LONGBLOB NOT NULL,\n" +
 			"\t`obj_version` BINARY(32) NOT NULL,\n" +
-			"\t`obj_updated` TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),\n" +
+			"\t`obj_updated` TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),\n" +
 			"\tPRIMARY KEY (`obj_key`)\n)"},
-		{sqlstore.Postgres(), nil, "CREATE TABLE IF NOT EXISTS \"objstore\" (\n" +
+		{sqlstore.Postgres(), sqlstore.DefaultSchema(), "CREATE TABLE IF NOT EXISTS \"objstore\" (\n" +
 			"\t\"obj_key\" TEXT NOT NULL,\n" +
 			"\t\"obj_value\" BYTEA NOT NULL,\n" +
 			"\t\"obj_version\" CHAR(32) NOT NULL,\n" +
 			"\t\"obj_updated\" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n" +
 			"\tPRIMARY KEY (\"obj_key\")\n)"},
-		// A schema qualified table, a renamed primary key, no timestamp and a
-		// longer key: the configuration that fitting into an existing schema
-		// needs.
-		{sqlstore.MySQL(), []sqlstore.Option{
-			sqlstore.WithTable("accounts.tokens"),
-			sqlstore.WithKeyColumn("token_id"),
-			sqlstore.WithValueColumn("payload"),
-			sqlstore.WithVersionColumn("etag"),
-			sqlstore.WithUpdatedColumn(""),
-			sqlstore.WithKeyLength(700),
-		}, "CREATE TABLE IF NOT EXISTS `accounts`.`tokens` (\n" +
+		{sqlstore.MySQL(), tokenSchema, "CREATE TABLE IF NOT EXISTS `accounts`.`tokens` (\n" +
 			"\t`token_id` VARBINARY(700) NOT NULL,\n" +
 			"\t`payload` LONGBLOB NOT NULL,\n" +
 			"\t`etag` BINARY(32) NOT NULL,\n" +
 			"\tPRIMARY KEY (`token_id`)\n)"},
 	} {
 		db, _ := newDB(t)
-		s, err := sqlstore.New(db, tc.dialect, tc.opts...)
+		s, err := sqlstore.New(db, tc.dialect, tc.schema)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -144,36 +145,45 @@ func TestDDL(t *testing.T) {
 // only because anything that is not a plain identifier is refused.
 func TestIdentifierValidation(t *testing.T) {
 	db, _ := newDB(t)
+	with := func(fn func(*sqlstore.Schema)) sqlstore.Schema {
+		s := sqlstore.DefaultSchema()
+		fn(&s)
+		return s
+	}
 	for _, tc := range []struct {
-		name string
-		opt  sqlstore.Option
+		name   string
+		schema sqlstore.Schema
 	}{
-		{"quote", sqlstore.WithTable("obj`store")},
-		{"doubleQuote", sqlstore.WithKeyColumn(`k"1`)},
-		{"space", sqlstore.WithTable("obj store")},
-		{"semicolon", sqlstore.WithTable("t; DROP TABLE users")},
-		{"comment", sqlstore.WithValueColumn("v -- x")},
-		{"leadingDigit", sqlstore.WithKeyColumn("1k")},
-		{"empty", sqlstore.WithTable("")},
-		{"emptyColumn", sqlstore.WithKeyColumn("")},
-		{"emptyQualifier", sqlstore.WithTable("accounts..tokens")},
-		{"parenthesis", sqlstore.WithVersionColumn("v)")},
-		{"dotInColumn", sqlstore.WithKeyColumn("a.b")},
+		{"quote", with(func(s *sqlstore.Schema) { s.Table = "obj`store" })},
+		{"doubleQuote", with(func(s *sqlstore.Schema) { s.Key = `k"1` })},
+		{"space", with(func(s *sqlstore.Schema) { s.Table = "obj store" })},
+		{"semicolon", with(func(s *sqlstore.Schema) { s.Table = "t; DROP TABLE users" })},
+		{"comment", with(func(s *sqlstore.Schema) { s.Value = "v -- x" })},
+		{"leadingDigit", with(func(s *sqlstore.Schema) { s.Key = "1k" })},
+		{"empty", with(func(s *sqlstore.Schema) { s.Table = "" })},
+		{"emptyColumn", with(func(s *sqlstore.Schema) { s.Key = "" })},
+		{"emptyVersion", with(func(s *sqlstore.Schema) { s.Version = "" })},
+		{"emptyQualifier", with(func(s *sqlstore.Schema) { s.Table = "accounts..tokens" })},
+		{"parenthesis", with(func(s *sqlstore.Schema) { s.Version = "v)" })},
+		{"dotInColumn", with(func(s *sqlstore.Schema) { s.Key = "a.b" })},
+		{"badUpdated", with(func(s *sqlstore.Schema) { s.Updated = "u;" })},
+		{"zeroSchema", sqlstore.Schema{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := sqlstore.New(db, sqlstore.MySQL(), tc.opt); err == nil {
+			if _, err := sqlstore.New(db, sqlstore.MySQL(), tc.schema); err == nil {
 				t.Error("accepted an identifier that is not a plain SQL identifier")
 			}
 		})
 	}
-	// What must be accepted, including the '$' MySQL allows and a qualified
-	// table name.
-	for _, opt := range []sqlstore.Option{
-		sqlstore.WithTable("accounts.tokens"),
-		sqlstore.WithTable("obj$store"),
-		sqlstore.WithKeyColumn("_k2"),
+	// What must be accepted, including the '$' MySQL allows, a qualified
+	// table name and no updated column.
+	for _, schema := range []sqlstore.Schema{
+		with(func(s *sqlstore.Schema) { s.Table = "accounts.tokens" }),
+		with(func(s *sqlstore.Schema) { s.Table = "obj$store" }),
+		with(func(s *sqlstore.Schema) { s.Key = "_k2" }),
+		with(func(s *sqlstore.Schema) { s.Updated = "" }),
 	} {
-		if _, err := sqlstore.New(db, sqlstore.MySQL(), opt); err != nil {
+		if _, err := sqlstore.New(db, sqlstore.MySQL(), schema); err != nil {
 			t.Errorf("rejected a valid identifier: %v", err)
 		}
 	}
@@ -186,7 +196,7 @@ func TestListEscapesWildcards(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			db, _ := newDB(t)
-			s, err := sqlstore.New(db, d)
+			s, err := sqlstore.New(db, d, sqlstore.DefaultSchema())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -230,7 +240,7 @@ func TestListEscapesWildcards(t *testing.T) {
 func TestKeyLength(t *testing.T) {
 	ctx := t.Context()
 	db, _ := newDB(t)
-	s, err := sqlstore.New(db, sqlstore.MySQL(), sqlstore.WithKeyLength(16))
+	s, err := sqlstore.New(db, sqlstore.MySQL(), withKeyLength(16))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +277,7 @@ func TestTakeBackoff(t *testing.T) {
 	counted := func() ratecontrol.Backoff {
 		return countingBackoff{Backoff: ratecontrol.NoBackoff{}, waits: &waits}
 	}
-	s, err := sqlstore.New(db, sqlstore.MySQL(),
+	s, err := sqlstore.New(db, sqlstore.MySQL(), sqlstore.DefaultSchema(),
 		sqlstore.WithTakeAttempts(4), sqlstore.WithTakeBackoff(counted))
 	if err != nil {
 		t.Fatal(err)
@@ -291,7 +301,7 @@ func TestTakeBackoff(t *testing.T) {
 	limited := func() ratecontrol.Backoff {
 		return ratecontrol.NewExponentialBackoff(time.Nanosecond, 1)
 	}
-	s, err = sqlstore.New(db, sqlstore.MySQL(),
+	s, err = sqlstore.New(db, sqlstore.MySQL(), sqlstore.DefaultSchema(),
 		sqlstore.WithTakeAttempts(100), sqlstore.WithTakeBackoff(limited))
 	if err != nil {
 		t.Fatal(err)
@@ -340,7 +350,7 @@ func TestNilTakeBackoffUsesTheDefault(t *testing.T) {
 			if tc.opt != nil {
 				opts = append(opts, tc.opt)
 			}
-			s, err := sqlstore.New(db, sqlstore.MySQL(), opts...)
+			s, err := sqlstore.New(db, sqlstore.MySQL(), sqlstore.DefaultSchema(), opts...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -359,12 +369,18 @@ func TestNilTakeBackoffUsesTheDefault(t *testing.T) {
 	}
 }
 
+func withKeyLength(n int) sqlstore.Schema {
+	s := sqlstore.DefaultSchema()
+	s.KeyLength = n
+	return s
+}
+
 func TestNewErrors(t *testing.T) {
 	db, _ := newDB(t)
-	if _, err := sqlstore.New(nil, sqlstore.MySQL()); err == nil {
-		t.Error("accepted a nil *sql.DB")
+	if _, err := sqlstore.New(nil, sqlstore.MySQL(), sqlstore.DefaultSchema()); err == nil {
+		t.Error("accepted a nil Conn")
 	}
-	if _, err := sqlstore.New(db, nil); err == nil {
+	if _, err := sqlstore.New(db, nil, sqlstore.DefaultSchema()); err == nil {
 		t.Error("accepted a nil Dialect")
 	}
 }
