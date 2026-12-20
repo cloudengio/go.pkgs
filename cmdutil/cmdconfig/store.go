@@ -106,6 +106,10 @@ func Open[T any](ctx context.Context, ff *FilesFlag, spec Spec, overrideStore ob
 		applyDefaults(&base)
 	}
 
+	return newStore(ctx, base, loc, overrideStore, overrideKey, o)
+}
+
+func newStore[T any](ctx context.Context, base T, loc *Located, overrideStore objstore.Store, overrideKey string, o storeOptions) (*Store[T], error) {
 	baseJSON, err := json.Marshal(base)
 	if err != nil {
 		return nil, fmt.Errorf("cmdconfig: marshal base config: %w", err)
@@ -252,27 +256,36 @@ func (s *Store[T]) set(active T) {
 // load returns the base configuration with the stored overrides, if any,
 // applied.
 func (s *Store[T]) load(ctx context.Context) (T, error) {
-	active, err := s.cloneBase()
-	if err != nil || s.overrides == nil {
-		applyDefaults(&active)
-		return active, err
+	if s.overrides == nil {
+		return s.baseCopy(), nil
 	}
 	data, _, err := s.overrides.Get(ctx, s.overrideKey)
 	if err != nil && !errors.Is(err, objstore.ErrNotExist) {
-		return active, fmt.Errorf("cmdconfig: read overrides %q: %w", s.overrideKey, err)
+		return s.baseCopy(), fmt.Errorf("cmdconfig: read overrides %q: %w", s.overrideKey, err)
 	}
-	if err == nil && len(data) > 0 {
-		if err := s.applyJSON(&active, data); err != nil {
-			return active, fmt.Errorf("cmdconfig: parse overrides %q: %w", s.overrideKey, err)
-		}
-		applyDefaults(&active)
-		if err := validate(&active); err != nil {
-			return active, fmt.Errorf("cmdconfig: overrides %q are invalid, use Reset to discard them: %w", s.overrideKey, err)
-		}
-		return active, nil
+	if err != nil || len(data) == 0 {
+		return s.baseCopy(), nil
+	}
+	active, err := s.cloneBase()
+	if err != nil {
+		return active, err
+	}
+	if err := s.applyJSON(&active, data); err != nil {
+		return active, fmt.Errorf("cmdconfig: parse overrides %q: %w", s.overrideKey, err)
 	}
 	applyDefaults(&active)
+	if err := validate(&active); err != nil {
+		return active, fmt.Errorf("cmdconfig: overrides %q are invalid, use Reset to discard them: %w", s.overrideKey, err)
+	}
 	return active, nil
+}
+
+// baseCopy returns the static configuration, which already has its defaults
+// applied, without the JSON round trip that cloneBase makes: that is not
+// faithful for every type, and is needed only to apply overrides. It shares
+// slices and maps with the base, which Get documents as read-only.
+func (s *Store[T]) baseCopy() T {
+	return s.base
 }
 
 func (s *Store[T]) cloneBase() (T, error) {

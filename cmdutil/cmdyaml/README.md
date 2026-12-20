@@ -319,6 +319,12 @@ RFC3339Time is a time.Time that marshals to and from RFC3339 format.
 ### Methods
 
 ```go
+func (t RFC3339Time) MarshalJSON() ([]byte, error)
+```
+MarshalJSON implements json.Marshaler, encoding t in RFC3339 format.
+
+
+```go
 func (t RFC3339Time) MarshalYAML() (any, error)
 ```
 
@@ -326,6 +332,12 @@ func (t RFC3339Time) MarshalYAML() (any, error)
 ```go
 func (t RFC3339Time) String() string
 ```
+
+
+```go
+func (t *RFC3339Time) UnmarshalJSON(data []byte) error
+```
+UnmarshalJSON implements json.Unmarshaler, decoding an RFC3339 string.
 
 
 ```go
@@ -348,6 +360,15 @@ has a nil *regexp.Regexp.
 ### Methods
 
 ```go
+func (r Regexp) MarshalJSON() ([]byte, error)
+```
+MarshalJSON implements json.Marshaler, encoding r as its source pattern
+string, or null if r wraps a nil *regexp.Regexp. It is needed since the
+embedded *regexp.Regexp would otherwise supply the text marshaling methods,
+which panic when unmarshaling into a nil pointer.
+
+
+```go
 func (r Regexp) MarshalYAML() (any, error)
 ```
 MarshalYAML implements yaml.Marshaler, encoding r as its source pattern
@@ -359,6 +380,13 @@ func (r Regexp) String() string
 ```
 String returns the source text of the regular expression, or "" if r wraps a
 nil *regexp.Regexp.
+
+
+```go
+func (r *Regexp) UnmarshalJSON(data []byte) error
+```
+UnmarshalJSON implements json.Unmarshaler, compiling a JSON string as a
+regular expression and setting r to the zero value for null.
 
 
 ```go

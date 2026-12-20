@@ -5,6 +5,7 @@
 package cmdyaml
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 
@@ -50,6 +51,36 @@ func (r *Regexp) UnmarshalYAML(value *yaml.Node) error {
 	re, err := regexp.Compile(s)
 	if err != nil {
 		return fmt.Errorf("invalid regular expression %q: %w", s, err)
+	}
+	r.Regexp = re
+	return nil
+}
+
+// MarshalJSON implements json.Marshaler, encoding r as its source pattern
+// string, or null if r wraps a nil *regexp.Regexp. It is needed since the
+// embedded *regexp.Regexp would otherwise supply the text marshaling methods,
+// which panic when unmarshaling into a nil pointer.
+func (r Regexp) MarshalJSON() ([]byte, error) {
+	if r.Regexp == nil {
+		return []byte("null"), nil
+	}
+	return json.Marshal(r.String())
+}
+
+// UnmarshalJSON implements json.Unmarshaler, compiling a JSON string as a
+// regular expression and setting r to the zero value for null.
+func (r *Regexp) UnmarshalJSON(data []byte) error {
+	var s *string
+	if err := json.Unmarshal(data, &s); err != nil {
+		return err
+	}
+	if s == nil {
+		r.Regexp = nil
+		return nil
+	}
+	re, err := regexp.Compile(*s)
+	if err != nil {
+		return fmt.Errorf("invalid regular expression %q: %w", *s, err)
 	}
 	r.Regexp = re
 	return nil
