@@ -34,10 +34,18 @@ func Diff(base, updated any) ([]byte, error)
 Diff returns a formatted YAML mapping containing only the fields in updated
 that differ from base. Nested YAML mappings are diffed recursively;
 sequences, scalars, and mismatched types are included in full when unequal.
-Keys present in base but absent from updated, as when an omitempty field is
-cleared, are emitted as the zero value of their type in base, since a null
-does not reset a non-pointer field. Removing a map entry cannot be expressed
-and sets it to its zero value.
+Comments in the inputs are not carried over.
+
+Keys present in base but absent from updated, as when an omitempty field
+is cleared, are emitted as the zero value of the field's Go type if base
+is a Go value, since a null does not reset a non-pointer field and an empty
+string is not a valid zero for types such as time.Duration. A cleared
+pointer is emitted as null. If base is []byte or a *yaml.Node there is
+no Go type to consult, and the zero value is inferred from the YAML:
+an empty string for a string, so that clearing a field of a type that does
+not accept one is not supported. Loading a diff cannot clear a map, whose
+entries are merged, nor a struct whose zero value is null, such as Regexp;
+removing a map entry sets it to its zero value.
 
 base and updated may be Go structs/maps, []byte, or *yaml.Node. If there are
 no differences, Diff returns nil, nil.

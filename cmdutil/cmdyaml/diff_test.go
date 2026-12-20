@@ -160,3 +160,68 @@ func TestRFC3339TimeValueMarshal(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+type clearable struct {
+	Dur  time.Duration       `yaml:"dur,omitempty"`
+	Size cmdyaml.ByteSize    `yaml:"size,omitempty"`
+	When cmdyaml.RFC3339Time `yaml:"when"`
+	Ptr  *int                `yaml:"ptr,omitempty"`
+	Str  string              `yaml:"str,omitempty"`
+	Flag bool                `yaml:"flag,omitempty"`
+	F    float64             `yaml:"f,omitempty"`
+	Sub  diffSub             `yaml:"sub,omitempty"`
+	Keep string              `yaml:"keep"`
+}
+
+// Clearing a field must produce a diff that loads and resets it, including
+// for types that marshal to a string but do not accept an empty one.
+func TestDiffClearsTypedFields(t *testing.T) {
+	one := 1
+	base := clearable{
+		Dur: time.Second, Size: cmdyaml.KB,
+		When: cmdyaml.RFC3339Time(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)),
+		Ptr:  &one, Str: "s", Flag: true, F: 1.5,
+		Sub: diffSub{Host: "h", Port: 1}, Keep: "k",
+	}
+	updated := clearable{Keep: "k"}
+	out, err := cmdyaml.Diff(base, updated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := base
+	if err := cmdyaml.ParseConfigs(&got, out); err != nil {
+		t.Fatalf("applying %s: %v", out, err)
+	}
+	if got.Dur != 0 || got.Size != 0 || !time.Time(got.When).IsZero() ||
+		got.Ptr != nil || got.Str != "" || got.Flag || got.F != 0 ||
+		got.Sub != (diffSub{}) || got.Keep != "k" {
+		t.Errorf("not cleared: %+v\n%s", got, out)
+	}
+}
+
+func TestDiffStructure(t *testing.T) {
+	for _, tc := range []struct {
+		name, base, updated, want string
+	}{
+		{"identical", "a: 1\n", "a: 1\n", ""},
+		{"empty", "", "", ""},
+		{"commentOnly", "# c\n", "a: 1\n", "a: 1\n"},
+		{"removedNested", "n:\n  x: 1\n  y: s\n", "n:\n  x: 1\n", "n:\n    y: \"\"\n"},
+		{"removedMapping", "n:\n  x: 1\n", "a: 1\n", "a: 1\nn:\n    x: 0\n"},
+		{"typeChange", "n: 1\n", "n:\n  x: 1\n", "n:\n    x: 1\n"},
+		{"alias", "a: &x {k: 1}\nb: *x\n", "a: {k: 1}\nb: {k: 2}\n", "b:\n    k: 2\n"},
+		{"mappingOrderInSequence", "s:\n  - {a: 1, b: 2}\n", "s:\n  - {b: 2, a: 1}\n", ""},
+		{"comments", "a: 1\n", "# head\na: 2 # tail\nb: 3\n", "a: 2\nb: 3\n"},
+		{"removedComment", "# head\na: 1 # tail\n", "{}\n", "a: 0\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := cmdyaml.Diff([]byte(tc.base), []byte(tc.updated))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := string(out); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
