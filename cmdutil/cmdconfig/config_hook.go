@@ -15,6 +15,7 @@ import (
 	"cloudeng.io/cmdutil/cmdjson"
 	"cloudeng.io/cmdutil/cmdyaml"
 	"cloudeng.io/cmdutil/subcmd"
+	"cloudeng.io/file/objstore"
 )
 
 // ConfigHook is a PreHook, see its Run method, that loads the configuration
@@ -43,6 +44,14 @@ type ConfigHook[T any] struct {
 	// ValidateFields causes cmdyaml.ValidateFields to be called, before the
 	// Validate method of the configuration, if it has one.
 	ValidateFields bool
+	// OverrideStore, if not nil, is called after the static configuration files
+	// are parsed to obtain the objstore.Store and key used to open a *Store[T]
+	// for dynamic JSON overrides. The opened *Store[T] is added to the context
+	// via cmdutil.ContextWithValue and its active configuration becomes the
+	// configuration passed to validation, the context, and Store.
+	OverrideStore func(ctx context.Context, cfg T, loc *Located) (objstore.Store, string, error)
+	// StoreOptions are passed when opening the *Store[T] if OverrideStore is set.
+	StoreOptions []StoreOption
 	// Store, if not nil, is called with the configuration, and the files it was
 	// located in, to add anything else the commands need to the context. The
 	// configuration, as a T, and the files, as a *Located, are always
@@ -63,11 +72,12 @@ func (h ConfigHook[T]) Run(ctx context.Context) (context.Context, string, subcmd
 	}
 	postHook := func(context.Context) (string, error) { return id, nil }
 	cfg := h.Initial
-	loc, err := LoadWithOptions(ctx, &cfg, h.Files, h.Spec, LoadOptions{
+	loadOpts := LoadOptions{
 		YAML:  h.YAMLParseOptions,
 		JSON:  h.JSONParseOptions,
 		Order: h.ParseOrder,
-	})
+	}
+	loc, err := LoadWithOptions(ctx, &cfg, h.Files, h.Spec, loadOpts)
 	if err != nil {
 		var pe *parseError
 		if loc == nil || !errors.As(err, &pe) {
@@ -82,7 +92,17 @@ func (h ConfigHook[T]) Run(ctx context.Context) (context.Context, string, subcmd
 		return ctx, id, postHook, fmt.Errorf("no configuration file found, looked for %v in any of %v",
 			strings.Join(wanted, ", "), strings.Join(loc.SearchDirs, ", "))
 	}
-	if len(files) > 0 {
+	var hasOverrides bool
+	if h.OverrideStore != nil {
+		store, err := h.openStore(ctx, cfg, loc, loadOpts)
+		if err != nil {
+			return ctx, id, postHook, err
+		}
+		cfg = store.Get()
+		hasOverrides = true
+		ctx = cmdutil.ContextWithValue(ctx, store)
+	}
+	if len(files) > 0 || hasOverrides {
 		if err := h.validate(&cfg); err != nil {
 			return ctx, id, postHook, fmt.Errorf("the configuration in file(s) %v is invalid: %w\nedit that file to correct it", strings.Join(files, ", "), err)
 		}
@@ -93,6 +113,18 @@ func (h ConfigHook[T]) Run(ctx context.Context) (context.Context, string, subcmd
 		ctx = h.Store(ctx, cfg, loc)
 	}
 	return ctx, id, postHook, nil
+}
+
+func (h ConfigHook[T]) openStore(ctx context.Context, base T, loc *Located, loadOpts LoadOptions) (*Store[T], error) {
+	ovStore, ovKey, err := h.OverrideStore(ctx, base, loc)
+	if err != nil {
+		return nil, err
+	}
+	o := storeOptions{loadOpts: loadOpts}
+	for _, fn := range h.StoreOptions {
+		fn(&o)
+	}
+	return newStore(ctx, base, loc, ovStore, ovKey, o)
 }
 
 func (h ConfigHook[T]) validate(cfg *T) error {

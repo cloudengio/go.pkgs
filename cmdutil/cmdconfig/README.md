@@ -264,6 +264,14 @@ type ConfigHook[T any] struct {
 	// ValidateFields causes cmdyaml.ValidateFields to be called, before the
 	// Validate method of the configuration, if it has one.
 	ValidateFields bool
+	// OverrideStore, if not nil, is called after the static configuration files
+	// are parsed to obtain the objstore.Store and key used to open a *Store[T]
+	// for dynamic JSON overrides. The opened *Store[T] is added to the context
+	// via cmdutil.ContextWithValue and its active configuration becomes the
+	// configuration passed to validation, the context, and Store.
+	OverrideStore func(ctx context.Context, cfg T, loc *Located) (objstore.Store, string, error)
+	// StoreOptions are passed when opening the *Store[T] if OverrideStore is set.
+	StoreOptions []StoreOption
 	// Store, if not nil, is called with the configuration, and the files it was
 	// located in, to add anything else the commands need to the context. The
 	// configuration, as a T, and the files, as a *Located, are always

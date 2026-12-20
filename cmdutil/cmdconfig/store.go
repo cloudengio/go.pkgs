@@ -106,6 +106,10 @@ func Open[T any](ctx context.Context, ff *FilesFlag, spec Spec, overrideStore ob
 		applyDefaults(&base)
 	}
 
+	return newStore(ctx, base, loc, overrideStore, overrideKey, o)
+}
+
+func newStore[T any](ctx context.Context, base T, loc *Located, overrideStore objstore.Store, overrideKey string, o storeOptions) (*Store[T], error) {
 	baseJSON, err := json.Marshal(base)
 	if err != nil {
 		return nil, fmt.Errorf("cmdconfig: marshal base config: %w", err)
