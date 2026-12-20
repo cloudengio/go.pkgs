@@ -27,6 +27,21 @@ The byte size units, as per cmdtypes.
 
 
 ## Functions
+### Func Diff
+```go
+func Diff(base, updated any) ([]byte, error)
+```
+Diff returns a formatted YAML mapping containing only the fields in updated
+that differ from base. Nested YAML mappings are diffed recursively;
+sequences, scalars, and mismatched types are included in full when unequal.
+Keys present in base but absent from updated, as when an omitempty field is
+cleared, are emitted as the zero value of their type in base, since a null
+does not reset a non-pointer field. Removing a map entry cannot be expressed
+and sets it to its zero value.
+
+base and updated may be Go structs/maps, []byte, or *yaml.Node. If there are
+no differences, Diff returns nil, nil.
+
 ### Func Expand
 ```go
 func Expand(cfg any, mapping func(string) string)
@@ -296,7 +311,7 @@ RFC3339Time is a time.Time that marshals to and from RFC3339 format.
 ### Methods
 
 ```go
-func (t *RFC3339Time) MarshalYAML() (any, error)
+func (t RFC3339Time) MarshalYAML() (any, error)
 ```
 
 
