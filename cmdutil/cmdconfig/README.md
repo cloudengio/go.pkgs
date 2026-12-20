@@ -295,6 +295,12 @@ It adds the configuration and the files to the context and calls Store.
 Errors from parsing and validating say which files they are in and that they
 need to be edited. It implements PreHook.
 
+If OverrideStore is set, a *Store[T] is then opened over the static
+configuration, which is what OverrideStore is passed, and added to the
+context. The configuration added to the context, validated with the stored
+overrides applied and passed to Store is the store's active configuration at
+that point; use the *Store[T] to see later changes.
+
 
 
 

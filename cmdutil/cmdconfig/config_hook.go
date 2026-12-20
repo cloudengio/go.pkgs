@@ -65,6 +65,12 @@ type ConfigHook[T any] struct {
 // configuration and the files to the context and calls Store. Errors from
 // parsing and validating say which files they are in and that they need to
 // be edited. It implements PreHook.
+//
+// If OverrideStore is set, a *Store[T] is then opened over the static
+// configuration, which is what OverrideStore is passed, and added to the
+// context. The configuration added to the context, validated with the
+// stored overrides applied and passed to Store is the store's active
+// configuration at that point; use the *Store[T] to see later changes.
 func (h ConfigHook[T]) Run(ctx context.Context) (context.Context, string, subcmd.PostHook, error) {
 	id := h.ID
 	if id == "" {
@@ -92,21 +98,26 @@ func (h ConfigHook[T]) Run(ctx context.Context) (context.Context, string, subcmd
 		return ctx, id, postHook, fmt.Errorf("no configuration file found, looked for %v in any of %v",
 			strings.Join(wanted, ", "), strings.Join(loc.SearchDirs, ", "))
 	}
-	var hasOverrides bool
+	if len(files) > 0 {
+		if err := h.validate(&cfg); err != nil {
+			return ctx, id, postHook, fmt.Errorf("the configuration in file(s) %v is invalid: %w\nedit that file to correct it", strings.Join(files, ", "), err)
+		}
+	}
 	if h.OverrideStore != nil {
 		store, err := h.openStore(ctx, cfg, loc, loadOpts)
 		if err != nil {
 			return ctx, id, postHook, err
 		}
 		cfg = store.Get()
-		hasOverrides = true
+		if store.overrides != nil {
+			if err := h.validate(&cfg); err != nil {
+				return ctx, id, postHook, fmt.Errorf("the configuration with the overrides stored at %q is invalid: %w\nuse Reset to discard them", store.overrideKey, err)
+			}
+		}
 		ctx = cmdutil.ContextWithValue(ctx, store)
 	}
-	if len(files) > 0 || hasOverrides {
-		if err := h.validate(&cfg); err != nil {
-			return ctx, id, postHook, fmt.Errorf("the configuration in file(s) %v is invalid: %w\nedit that file to correct it", strings.Join(files, ", "), err)
-		}
-	}
+	// The configuration in the context is a snapshot: with an OverrideStore,
+	// later changes are seen through the *Store[T] in the context.
 	ctx = cmdutil.ContextWithValue(ctx, cfg)
 	ctx = cmdutil.ContextWithValue(ctx, loc)
 	if h.Store != nil {
@@ -118,7 +129,7 @@ func (h ConfigHook[T]) Run(ctx context.Context) (context.Context, string, subcmd
 func (h ConfigHook[T]) openStore(ctx context.Context, base T, loc *Located, loadOpts LoadOptions) (*Store[T], error) {
 	ovStore, ovKey, err := h.OverrideStore(ctx, base, loc)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("cmdconfig: open override store: %w", err)
 	}
 	o := storeOptions{loadOpts: loadOpts}
 	for _, fn := range h.StoreOptions {

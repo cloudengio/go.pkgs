@@ -5,7 +5,9 @@
 package cmdyaml_test
 
 import (
+	"encoding/json"
 	"fmt"
+	"regexp"
 	"testing"
 	"time"
 
@@ -135,5 +137,36 @@ func TestTime(t *testing.T) {
 		}
 		t.Log(tt.FlexTime.String())
 
+	}
+}
+
+func TestJSONRoundTrip(t *testing.T) {
+	type cfg struct {
+		When cmdyaml.RFC3339Time `json:"when"`
+		Re   cmdyaml.Regexp      `json:"re"`
+		None cmdyaml.Regexp      `json:"none"`
+	}
+	in := cfg{
+		When: cmdyaml.RFC3339Time(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)),
+		Re:   cmdyaml.Regexp{Regexp: regexp.MustCompile(`a+`)},
+	}
+	data, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(data), `{"when":"2026-01-02T03:04:05Z","re":"a+","none":null}`; got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+	var out cfg
+	if err := json.Unmarshal(data, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !time.Time(out.When).Equal(time.Time(in.When)) || out.Re.String() != "a+" || out.None.Regexp != nil {
+		t.Errorf("round trip: %+v", out)
+	}
+	for _, bad := range []string{`{"re":"("}`, `{"when":"yesterday"}`, `{"re":1}`} {
+		if err := json.Unmarshal([]byte(bad), &out); err == nil {
+			t.Errorf("%s: expected an error", bad)
+		}
 	}
 }
