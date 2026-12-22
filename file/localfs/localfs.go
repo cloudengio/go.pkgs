@@ -11,10 +11,33 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"cloudeng.io/file"
+	"cloudeng.io/path/cloudpath"
 )
+
+var localMatchers = cloudpath.MatcherSpec{
+	cloudpath.WindowsMatcher,
+	cloudpath.UnixMatcher,
+}
+
+// stripFileScheme returns the local path named by a file:// URI. Only URIs
+// for this machine, with no host or the host localhost, are stripped: one
+// naming another host is returned unchanged, so that using it fails rather
+// than silently operating on the same path here.
+func stripFileScheme(path string) string {
+	if !strings.HasPrefix(path, "file://") {
+		return path
+	}
+	m := localMatchers.Match(path)
+	if len(m.Matched) == 0 || (m.Host != "" && !strings.EqualFold(m.Host, "localhost")) {
+		return path
+	}
+	return m.Path
+}
 
 // T represents the local filesystem. It implements file.FS,
 // objstore.ObjectFS and filewalk.FS.
@@ -97,7 +120,7 @@ func New(opts ...Option) *T {
 }
 
 func (f *T) Open(name string) (fs.File, error) {
-	return os.Open(name)
+	return os.Open(stripFileScheme(name))
 }
 
 func (f *T) Scheme() string {
@@ -105,11 +128,11 @@ func (f *T) Scheme() string {
 }
 
 func (f *T) OpenCtx(_ context.Context, name string) (fs.File, error) {
-	return os.Open(name)
+	return os.Open(stripFileScheme(name))
 }
 
 func (f *T) Readlink(_ context.Context, path string) (string, error) {
-	return os.Readlink(path)
+	return os.Readlink(stripFileScheme(path))
 }
 
 func (f *T) ReadFile(name string) ([]byte, error) {
@@ -129,7 +152,7 @@ func (f *T) WriteFileCtx(ctx context.Context, name string, data []byte, perm fs.
 }
 
 func (f *T) Stat(_ context.Context, path string) (file.Info, error) {
-	info, err := os.Stat(path)
+	info, err := os.Stat(stripFileScheme(path))
 	if err != nil {
 		return file.Info{}, err
 	}
@@ -137,6 +160,7 @@ func (f *T) Stat(_ context.Context, path string) (file.Info, error) {
 }
 
 func (f *T) Lstat(_ context.Context, path string) (file.Info, error) {
+	path = stripFileScheme(path)
 	info, err := os.Lstat(path)
 	if err != nil {
 		return file.Info{}, err
@@ -148,11 +172,16 @@ func (f *T) Lstat(_ context.Context, path string) (file.Info, error) {
 }
 
 func (f *T) Join(components ...string) string {
+	if len(components) > 0 && strings.HasPrefix(components[0], "file://") {
+		c := slices.Clone(components)
+		c[0] = stripFileScheme(c[0])
+		return filepath.Join(c...)
+	}
 	return filepath.Join(components...)
 }
 
 func (f *T) Base(path string) string {
-	return filepath.Base(path)
+	return filepath.Base(stripFileScheme(path))
 }
 
 func (f *T) IsPermissionError(err error) bool {
@@ -164,7 +193,7 @@ func (f *T) IsNotExist(err error) bool {
 }
 
 func (f *T) XAttr(_ context.Context, name string, info file.Info) (file.XAttr, error) {
-	return xAttr(name, info)
+	return xAttr(stripFileScheme(name), info)
 }
 
 func (f *T) SysXAttr(existing any, merge file.XAttr) any {
@@ -188,7 +217,7 @@ func (f *T) DeleteAll(ctx context.Context, path string) error {
 }
 
 func (f *T) EnsurePrefix(_ context.Context, path string, perm fs.FileMode) error {
-	return os.MkdirAll(path, perm)
+	return os.MkdirAll(stripFileScheme(path), perm)
 }
 
 // R represents a local filesystem tree that is rooted at a specified directory.
@@ -200,13 +229,24 @@ type R struct {
 // NewRoot returns an instance of file.FS that provides access to the
 // local filesystem tree rooted at the specified directory.
 func NewRoot(root string, opts ...Option) *R {
-	r := &R{root: root}
+	r := &R{root: stripFileScheme(root)}
 	r.T = New(opts...)
 	return r
 }
 
+// join returns name, which is relative to the root, as a path. A file://
+// URI is taken to be relative to the root as well, as file:///sub/x is, and so
+// has any Windows drive, as in file:///c:/sub/x, dropped.
+func (f *R) join(name string) string {
+	p := stripFileScheme(name)
+	if p != name && len(p) >= 2 && p[1] == ':' && (p[0]|0x20 >= 'a' && p[0]|0x20 <= 'z') {
+		p = p[2:]
+	}
+	return filepath.Join(f.root, p)
+}
+
 func (f *R) Open(name string) (fs.File, error) {
-	return f.T.Open(filepath.Join(f.root, name))
+	return f.T.Open(f.join(name))
 }
 
 func (f *R) Scheme() string {
@@ -214,43 +254,43 @@ func (f *R) Scheme() string {
 }
 
 func (f *R) OpenCtx(ctx context.Context, name string) (fs.File, error) {
-	return f.T.OpenCtx(ctx, filepath.Join(f.root, name))
+	return f.T.OpenCtx(ctx, f.join(name))
 }
 
 func (f *R) Readlink(ctx context.Context, path string) (string, error) {
-	return f.T.Readlink(ctx, filepath.Join(f.root, path))
+	return f.T.Readlink(ctx, f.join(path))
 }
 
 func (f *R) ReadFile(name string) ([]byte, error) {
-	return f.T.ReadFile(filepath.Join(f.root, name))
+	return f.T.ReadFile(f.join(name))
 }
 
 func (f *R) ReadFileCtx(ctx context.Context, name string) ([]byte, error) {
-	return f.T.ReadFileCtx(ctx, filepath.Join(f.root, name))
+	return f.T.ReadFileCtx(ctx, f.join(name))
 }
 
 func (f *R) WriteFile(name string, data []byte, perm fs.FileMode) error {
-	return f.T.WriteFile(filepath.Join(f.root, name), data, perm)
+	return f.T.WriteFile(f.join(name), data, perm)
 }
 
 func (f *R) WriteFileCtx(ctx context.Context, name string, data []byte, perm fs.FileMode) error {
-	return f.T.WriteFileCtx(ctx, filepath.Join(f.root, name), data, perm)
+	return f.T.WriteFileCtx(ctx, f.join(name), data, perm)
 }
 
 func (f *R) Stat(ctx context.Context, path string) (file.Info, error) {
-	return f.T.Stat(ctx, filepath.Join(f.root, path))
+	return f.T.Stat(ctx, f.join(path))
 }
 
 func (f *R) Lstat(ctx context.Context, path string) (file.Info, error) {
-	return f.T.Lstat(ctx, filepath.Join(f.root, path))
+	return f.T.Lstat(ctx, f.join(path))
 }
 
 func (f *R) Join(components ...string) string {
-	return filepath.Join(components...)
+	return f.T.Join(components...)
 }
 
 func (f *R) Base(path string) string {
-	return filepath.Base(path)
+	return f.T.Base(path)
 }
 
 func (f *R) IsPermissionError(err error) bool {
@@ -262,7 +302,7 @@ func (f *R) IsNotExist(err error) bool {
 }
 
 func (f *R) XAttr(ctx context.Context, name string, info file.Info) (file.XAttr, error) {
-	return f.T.XAttr(ctx, filepath.Join(f.root, name), info)
+	return f.T.XAttr(ctx, f.join(name), info)
 }
 
 func (f *R) SysXAttr(existing any, merge file.XAttr) any {
@@ -270,23 +310,23 @@ func (f *R) SysXAttr(existing any, merge file.XAttr) any {
 }
 
 func (f *R) Put(ctx context.Context, path string, perm fs.FileMode, data []byte) error {
-	return f.T.Put(ctx, filepath.Join(f.root, path), perm, data)
+	return f.T.Put(ctx, f.join(path), perm, data)
 }
 
 func (f *R) Get(ctx context.Context, path string) ([]byte, error) {
-	return f.T.Get(ctx, filepath.Join(f.root, path))
+	return f.T.Get(ctx, f.join(path))
 }
 
 func (f *R) Delete(ctx context.Context, path string) error {
-	return f.T.Delete(ctx, filepath.Join(f.root, path))
+	return f.T.Delete(ctx, f.join(path))
 }
 
 func (f *R) DeleteAll(ctx context.Context, path string) error {
-	return f.T.DeleteAll(ctx, filepath.Join(f.root, path))
+	return f.T.DeleteAll(ctx, f.join(path))
 }
 
 func (f *R) EnsurePrefix(ctx context.Context, path string, perm fs.FileMode) error {
-	return f.T.EnsurePrefix(ctx, filepath.Join(f.root, path), perm)
+	return f.T.EnsurePrefix(ctx, f.join(path), perm)
 }
 
 // AnonymousReadFile is a wrapper around an io.Reader that implements

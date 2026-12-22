@@ -11,7 +11,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"time"
 
 	"cloudeng.io/algo/container/stream"
@@ -161,15 +160,15 @@ func (s *scanner) openTimed(ctx context.Context, path string, waitDuration time.
 }
 
 func NewLevelScanner(path string, openwait time.Duration) filewalk.LevelScanner {
-	return &scanner{path: path, openWait: openwait}
+	return &scanner{path: stripFileScheme(path), openWait: openwait}
 }
 
 func (f *T) LevelScanner(prefix string) filewalk.LevelScanner {
-	return &scanner{path: prefix, openWait: f.opts.scannerOpenWait, prefetch: f.opts.scannerPrefetch}
+	return &scanner{path: stripFileScheme(prefix), openWait: f.opts.scannerOpenWait, prefetch: f.opts.scannerPrefetch}
 }
 
 func (f *R) LevelScanner(prefix string) filewalk.LevelScanner {
-	return f.T.LevelScanner(filepath.Join(f.root, prefix))
+	return f.T.LevelScanner(f.join(prefix))
 }
 
 func newContents(des []fs.DirEntry) []filewalk.Entry {
