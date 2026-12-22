@@ -38,7 +38,7 @@ func TestJoin(t *testing.T) {
 		{j("a/", "", "/b/"), "a/b/"},
 		{j("a/", ""), "a/"},
 	} {
-		if got, want := cloudpath.Join(sep, tc.in), tc.out; got != want {
+		if got, want := cloudpath.JoinRaw(sep, tc.in...), tc.out; got != want {
 			t.Errorf("got %v, want %v", got, want)
 		}
 	}
@@ -58,8 +58,8 @@ func TestBasePrefix(t *testing.T) {
 			{"a/b/", "a/b", ""},
 			{"a/b/c", "a/b", "c"},
 		} {
-			prefix := cloudpath.Prefix(scheme, sep, tc.in)
-			basename := cloudpath.Base(scheme, sep, tc.in)
+			prefix := cloudpath.PrefixRaw(scheme, sep, tc.in)
+			basename := cloudpath.BaseRaw(scheme, sep, tc.in)
 			if got, want := prefix, tc.prefix; got != want {
 				t.Errorf("%q (%v): got %v, want %v", tc.in, scheme, got, want)
 			}
@@ -71,10 +71,14 @@ func TestBasePrefix(t *testing.T) {
 			if len(jp) > 0 {
 				jp += string(sep)
 			}
-			if got, want := cloudpath.Join(sep, []string{jp, basename}), tc.in; got != want {
+			if got, want := cloudpath.JoinRaw(sep, jp, basename), tc.in; got != want {
 				t.Errorf("%q (%v) join(%q %q): got %v, want %v", tc.in, scheme, jp, basename, got, want)
 			}
 		}
+	}
+
+	if got, want := cloudpath.BaseRaw("s3://", '/', "s3://bucket"), "bucket"; got != want {
+		t.Errorf("BaseRaw no-sep: got %q, want %q", got, want)
 	}
 
 	parents := []string{}
@@ -82,8 +86,8 @@ func TestBasePrefix(t *testing.T) {
 	start := "s3://bucket/a/b/c/d/object"
 	p := start
 	for {
-		c := cloudpath.Base("s3://", '/', p)
-		p = cloudpath.Prefix("s3://", '/', p)
+		c := cloudpath.BaseRaw("s3://", '/', p)
+		p = cloudpath.PrefixRaw("s3://", '/', p)
 		parents = append(parents, p)
 		children = append(children, c)
 		if len(p) == 0 {

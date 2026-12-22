@@ -173,19 +173,17 @@ func (ms MatcherSpec) Region(url string) string {
 	return ""
 }
 
-var emptyValues = map[string][]string{}
-
 // Parameters returns the parameters in path, if any. If no parameters
 // are present an empty (rather than nil), map is returned.
-func (ms *MatcherSpec) Parameters(path string) map[string][]string {
+func (ms MatcherSpec) Parameters(path string) map[string][]string {
 	if m := ms.Match(path); len(m.Matched) > 0 && m.Parameters != nil {
 		return m.Parameters
 	}
-	return emptyValues
+	return map[string][]string{}
 }
 
 // IsLocal returns true if the path is for a local filesystem.
-func (ms *MatcherSpec) IsLocal(path string) bool {
+func (ms MatcherSpec) IsLocal(path string) bool {
 	if m := ms.Match(path); len(m.Matched) > 0 {
 		return m.Local
 	}

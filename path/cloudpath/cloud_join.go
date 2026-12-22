@@ -8,9 +8,10 @@ import (
 	"strings"
 )
 
-// Join will join the supplied components using the supplied separator
-// behaviour appropriate for cloud storage paths that do not elide multiple
-// contiguous separators. It behaves as follows:
+// JoinRaw joins the supplied components using the supplied separator
+// without collapsing multiple contiguous separators, which is appropriate for
+// cloud storage paths where repeated separators may be significant. It behaves
+// as follows:
 //   - empty components are ignored.
 //   - trailing instances of sep are preserved.
 //   - separators are added only when not already present as a trailing
@@ -18,7 +19,7 @@ import (
 //     next component.
 //   - a leading separator is ignored/removed if the previous component
 //     ended with a separator and the next component starts with a separator.
-func Join(sep byte, components []string) string {
+func JoinRaw(sep byte, components ...string) string {
 	size := 0
 	for _, c := range components {
 		size += len(c)
@@ -46,31 +47,31 @@ func Join(sep byte, components []string) string {
 	return string(joined)
 }
 
-// Base is like path.Base but for cloud storage paths which may include
+// BaseRaw is like path.Base but for cloud storage paths which may include
 // a scheme (eg. s3://). It does not support URI host names, parameters etc.
 // In particular:
 //   - the scheme parameter should include the trailing :// or be the
 //     empty string.
 //   - a trailing separator means that the path is a prefix with
-//     an empty base and hence Base returns "".
+//     an empty base and hence BaseRaw returns "".
 //   - the returned basename never includes the supplied scheme.
-func Base(scheme string, separator byte, path string) string {
+func BaseRaw(scheme string, separator byte, path string) string {
 	p := strings.TrimPrefix(path, scheme)
 	idx := strings.LastIndexByte(p, separator)
 	if idx < 0 {
-		return path
+		return p
 	}
 	return p[idx+1:]
 }
 
-// Prefix is like path.Dir but for cloud storage paths which may include
+// PrefixRaw is like path.Dir but for cloud storage paths which may include
 // a scheme (eg. s3:///). It does not support URI host names, parameters etc.
 // In particular:
 //   - the scheme parameter should include the trailing :// or be the
 //     empty string.
 //   - the returned prefix never includes the supplied scheme.
 //   - the returned prefix never includes a trailing separator.
-func Prefix(scheme string, separator byte, path string) string {
+func PrefixRaw(scheme string, separator byte, path string) string {
 	p := strings.TrimPrefix(path, scheme)
 	if len(p) > 0 && p[len(p)-1] == separator {
 		p = p[:len(p)-1] // already a prefix

@@ -66,12 +66,12 @@ func GoogleCloudStorageMatcher(p string) Match {
 				return Match{}
 			}
 			m.Volume = m.Path[1:oidx]
-			m.Key = m.Path[oidx+2:]
+			m.Key = m.Path[oidx+3:]
 		case "/upload/":
-			oidx := strings.Index(m.Path, "/o")
-			if oidx < 0 {
+			if !strings.HasSuffix(m.Path, "/o") {
 				return Match{}
 			}
+			oidx := len(m.Path) - 2
 			m.Volume = m.Path[1:oidx]
 			m.Key = u.Query().Get("name")
 		case "/batch/":

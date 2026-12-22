@@ -53,6 +53,10 @@ func TestS3(t *testing.T) {
 			"s3://b/",
 			cloudpath.AWSS3, "", "", "b", "b/", "", '/', nil,
 		},
+		{
+			"https://s3.amazonaws.com/mybucket/puppy.jpg",
+			cloudpath.AWSS3, "s3.amazonaws.com", "", "mybucket", "/mybucket/puppy.jpg", "puppy.jpg", '/', nil,
+		},
 	}
 	if err := testMatcher(cloudpath.AWSS3Matcher, data); err != nil {
 		t.Errorf("%v", err)
@@ -62,6 +66,7 @@ func TestS3(t *testing.T) {
 		"",
 		string([]byte{0x0}), // invalid URL
 		"https://s.us-west-2.amazonaws.com",
+		"https://foos3.us-west-2.amazonaws.com/bucket/key",
 		"/a/b/c",
 		`c:\`,
 		`\\?c:`,

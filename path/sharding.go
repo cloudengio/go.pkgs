@@ -18,7 +18,7 @@ type shardingOptions struct {
 	sha1PrefixLen int
 }
 
-// ShardingOption represents an option to NewPathSharder.
+// ShardingOption represents an option to NewSharder.
 type ShardingOption func(o *shardingOptions)
 
 // WithSHA1PrefixLength requests that a SHA1 sharder with a prefix length
@@ -32,7 +32,7 @@ func WithSHA1PrefixLength(v int) ShardingOption {
 
 // NewSharder returns an instance of Sharder according to the specified
 // options. If no options are provided it will behave as if the option
-// of WithSHA1PrefixLength(2) was used.
+// of WithSHA1PrefixLength(1) was used.
 func NewSharder(opts ...ShardingOption) Sharder {
 	var o shardingOptions
 	for _, fn := range opts {

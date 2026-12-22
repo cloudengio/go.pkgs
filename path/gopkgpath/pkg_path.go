@@ -21,7 +21,7 @@ import (
 )
 
 type pathCache struct {
-	sync.Mutex
+	sync.RWMutex
 	paths map[string]string
 }
 
@@ -44,8 +44,8 @@ var pkgPathCache = pathCache{
 }
 
 func (pc *pathCache) has(dir string) (string, bool) {
-	pc.Lock()
-	defer pc.Unlock()
+	pc.RLock()
+	defer pc.RUnlock()
 	p, ok := pc.paths[dir]
 	return p, ok
 }
@@ -85,15 +85,21 @@ func (pc *pathCache) pkgPath(file string) (string, error) {
 }
 
 // Type returns the package path for the type of the supplied argument.
-// That type must be a defined/named type, anoymous types, function
-// variables etc will return "".
+// That type must be a defined/named type, anonymous types, function
+// variables, and nil will return "".
 func Type(v any) string {
+	if v == nil {
+		return ""
+	}
 	return reflect.TypeOf(v).PkgPath()
 }
 
 // Caller is the same as CallerDepth(0).
 func Caller() (string, error) {
-	_, file, _, _ := runtime.Caller(1)
+	_, file, _, ok := runtime.Caller(1)
+	if !ok {
+		return "", fmt.Errorf("failed to determine caller")
+	}
 	return pkgPathCache.pkgPath(file)
 }
 
@@ -102,6 +108,9 @@ func Caller() (string, error) {
 // module name by finding and parsing the enclosing go.mod file and as
 // such requires that go modules are being used.
 func CallerDepth(depth int) (string, error) {
-	_, file, _, _ := runtime.Caller(depth + 1)
+	_, file, _, ok := runtime.Caller(depth + 1)
+	if !ok {
+		return "", fmt.Errorf("failed to determine caller at depth %d", depth)
+	}
 	return pkgPathCache.pkgPath(file)
 }

@@ -15,10 +15,6 @@ import (
 
 const sep = string(filepath.Separator)
 
-func sliceFromComponents(components ...string) []string {
-	return components
-}
-
 func joinComponents(components ...string) string {
 	var out strings.Builder
 	for _, c := range components {
@@ -42,7 +38,7 @@ func TestMatch(t *testing.T) {
 			cloudpath.UnixFileSystem, "", "", "", "/a/b", "/a/b", '/', nil,
 		},
 		{
-			`\\?Z:a\b`,
+			`\\?\Z:a\b`,
 			cloudpath.WindowsFileSystem, "", "", "Z", `Z:a\b`, `a\b`, '\\', nil,
 		},
 		{

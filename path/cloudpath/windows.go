@@ -60,15 +60,21 @@ func WindowsMatcher(p string) Match {
 	}
 
 	// extended length names
-	p = strings.TrimPrefix(p, `\\?`)
+	if len(p) >= 8 && strings.EqualFold(p[:8], `\\?\UNC\`) {
+		p = `\\` + p[8:]
+	} else {
+		p = strings.TrimPrefix(p, `\\?\`)
+	}
 	if drive, ok := isWindowsDrive(p); ok {
 		m.Volume = drive
 		m.Path = p
 		m.Key = p[2:]
+		if !strings.ContainsRune(p, '\\') && strings.ContainsRune(p, '/') {
+			m.Separator = '/'
+		}
 		return m
 	}
-	if len(p) < 2 || strings.Index(p, `\`) < -1 {
-		// no backslashes so there's no way to tell.
+	if len(p) < 2 {
 		return Match{}
 	}
 	if !strings.HasPrefix(p, `\\`) {
