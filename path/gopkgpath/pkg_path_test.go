@@ -42,11 +42,15 @@ func TestPackagePath(t *testing.T) {
 		result   string
 	}{
 		{3, ""},
+		{nil, ""},
 		{definedType(3), "cloudeng.io/path/gopkgpath_test"},
 		{gopkgpath.Caller, ""},
 	} {
 		if got, want := gopkgpath.Type(tc.variable), tc.result; got != want {
 			t.Errorf("%v: got %v, want %v", i, got, want)
 		}
+	}
+	if _, err := gopkgpath.CallerDepth(1000); err == nil {
+		t.Error("expected error for excessive caller depth")
 	}
 }

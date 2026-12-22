@@ -49,12 +49,20 @@ func TestWindows(t *testing.T) {
 			cloudpath.WindowsFileSystem, "host", "", "server", `\a\b`, `\a\b`, '\\', nil,
 		},
 		{
-			`\\?c:\a\b`,
+			`\\?\c:\a\b`,
 			cloudpath.WindowsFileSystem, "", "", "c", `c:\a\b`, `\a\b`, '\\', nil,
 		},
 		{
-			`\\?Z:a\b`,
+			`\\?\Z:a\b`,
 			cloudpath.WindowsFileSystem, "", "", "Z", `Z:a\b`, `a\b`, '\\', nil,
+		},
+		{
+			`\\?\UNC\host\server\a\b`,
+			cloudpath.WindowsFileSystem, "host", "", "server", `\a\b`, `\a\b`, '\\', nil,
+		},
+		{
+			`c:/a/b`,
+			cloudpath.WindowsFileSystem, "", "", "c", `c:/a/b`, `/a/b`, '/', nil,
 		},
 		{
 			"file:///c:/a/b/c/",

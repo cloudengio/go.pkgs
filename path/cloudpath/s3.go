@@ -15,7 +15,7 @@ func s3Region(host string) string {
 		return ""
 	}
 	eidx := strings.Index(host, ".amazonaws.com")
-	if eidx < 0 {
+	if eidx < 3 {
 		return ""
 	}
 	return host[3:eidx]
@@ -52,7 +52,7 @@ func AWSS3MatcherSep(p string, sep byte) Match {
 	m.Host = u.Host
 	m.Path = u.Path
 	s3idx := strings.Index(u.Host, "s3.")
-	if s3idx < 0 {
+	if s3idx < 0 || (s3idx > 0 && u.Host[s3idx-1] != '.') {
 		return Match{}
 	}
 	m.Region = s3Region(u.Host[s3idx:])

@@ -29,8 +29,8 @@ modules are being used.
 func Type(v any) string
 ```
 Type returns the package path for the type of the supplied argument.
-That type must be a defined/named type, anoymous types, function variables
-etc will return "".
+That type must be a defined/named type, anonymous types, function variables,
+and nil will return "".
 
 
 

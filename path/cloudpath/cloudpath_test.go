@@ -6,8 +6,11 @@ package cloudpath_test
 
 import (
 	"fmt"
+	"math/rand"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"cloudeng.io/errors"
@@ -15,42 +18,44 @@ import (
 )
 
 func TestSplitJoin(t *testing.T) {
-	s := sliceFromComponents
 	j := joinComponents
 	for i, tc := range []struct {
 		path               string
-		slice              cloudpath.T
+		comps              []string
 		absolute, filepath bool
 		joined             string
 	}{
-		{"", cloudpath.T{}, false, false, ""},
-		{j(sep), s("", ""), true, false, sep},
-		{j(sep, "a"), s("", "a"), true, true, j(sep, "a")},
-		{j(sep, "a", sep), s("", "a", ""), true, false, j(sep, "a", sep)},
-		{"a", s("a"), false, true, "a"},
-		{j("a", sep), s("a", ""), false, false, j("a", sep)},
-		{j(sep, "a", sep, "bc"), s("", "a", "bc"), true, true, j(sep, "a", sep, "bc")},
-		{j(sep, "a", sep, "bc", sep), s("", "a", "bc", ""), true, false, j(sep, "a", sep, "bc", sep)},
-		{j("a", sep, "bc"), s("a", "bc"), false, true, j("a", sep, "bc")},
-		{j("a", sep, "bc", sep), s("a", "bc", ""), false, false, j("a", sep, "bc", sep)},
+		{"", nil, false, false, ""},
+		{j(sep), nil, true, false, sep},
+		{j(sep, "a"), []string{"a"}, true, true, j(sep, "a")},
+		{j(sep, "a", sep), []string{"a"}, true, false, j(sep, "a", sep)},
+		{"a", []string{"a"}, false, true, "a"},
+		{j("a", sep), []string{"a"}, false, false, j("a", sep)},
+		{j(sep, "a", sep, "bc"), []string{"a", "bc"}, true, true, j(sep, "a", sep, "bc")},
+		{j(sep, "a", sep, "bc", sep), []string{"a", "bc"}, true, false, j(sep, "a", sep, "bc", sep)},
+		{j("a", sep, "bc"), []string{"a", "bc"}, false, true, j("a", sep, "bc")},
+		{j("a", sep, "bc", sep), []string{"a", "bc"}, false, false, j("a", sep, "bc", sep)},
 
 		// Add in some repeat separators.
-		{"", cloudpath.T{}, false, false, ""},
-		{j(sep, sep), s("", ""), true, false, sep},
-		{j(sep, sep, "a"), s("", "a"), true, true, j(sep, "a")},
-		{j(sep, sep, "a", sep), s("", "a", ""), true, false, j(sep, "a", sep)},
-		{"a", s("a"), false, true, "a"},
-		{j(sep, sep, "a", sep, sep, sep), s("", "a", ""), true, false, j(sep, "a", sep)},
-		{"a", s("a"), false, true, "a"},
-		{j("a", sep, sep), s("a", ""), false, false, j("a", sep)},
-		{j(sep, sep, "a", sep, sep, "bc"), s("", "a", "bc"), true, true, j(sep, "a", sep, "bc")},
-		{j(sep, "a", sep, sep, "bc", sep), s("", "a", "bc", ""), true, false, j(sep, "a", sep, "bc", sep)},
-		{j("a", sep, sep, "bc"), s("a", "bc"), false, true, j("a", sep, "bc")},
-		{j("a", sep, "bc", sep, sep), s("a", "bc", ""), false, false, j("a", sep, "bc", sep)},
+		{"", nil, false, false, ""},
+		{j(sep, sep), nil, true, false, sep},
+		{j(sep, sep, "a"), []string{"a"}, true, true, j(sep, "a")},
+		{j(sep, sep, "a", sep), []string{"a"}, true, false, j(sep, "a", sep)},
+		{"a", []string{"a"}, false, true, "a"},
+		{j(sep, sep, "a", sep, sep, sep), []string{"a"}, true, false, j(sep, "a", sep)},
+		{"a", []string{"a"}, false, true, "a"},
+		{j("a", sep, sep), []string{"a"}, false, false, j("a", sep)},
+		{j(sep, sep, "a", sep, sep, "bc"), []string{"a", "bc"}, true, true, j(sep, "a", sep, "bc")},
+		{j(sep, "a", sep, sep, "bc", sep), []string{"a", "bc"}, true, false, j(sep, "a", sep, "bc", sep)},
+		{j("a", sep, sep, "bc"), []string{"a", "bc"}, false, true, j("a", sep, "bc")},
+		{j("a", sep, "bc", sep, sep), []string{"a", "bc"}, false, false, j("a", sep, "bc", sep)},
 	} {
 		path := cloudpath.Split(tc.path, filepath.Separator)
-		if got, want := path, tc.slice; !reflect.DeepEqual(got, want) {
-			t.Errorf("%v: got %#v, want %#v", i, got, want)
+		if got := slices.Collect(path.Components()); !slices.Equal(got, tc.comps) {
+			t.Errorf("%v: components got %#v, want %#v", i, got, tc.comps)
+		}
+		if got, want := path.Len(), len(tc.comps); got != want {
+			t.Errorf("%v: len got %v, want %v", i, got, want)
 		}
 		if got, want := path.IsAbsolute(), tc.absolute; got != want {
 			t.Errorf("%v: got %v, want %v", i, got, want)
@@ -181,10 +186,10 @@ func TestLongestPrefixSuffix(t *testing.T) {
 		{ij("/a/b/c/x/y/", "/a/b/x/y/", "/a/b/z/x/y/"), oj("/a/b/"), oj("x/y/")},
 		{ij("/a/b/c/x/y/", "/a/b/x/y/", "/a/b/z/A/y/"), oj("/a/b/"), oj("y/")},
 	} {
-		if got, want := cloudpath.LongestCommonPrefix(tc.input), tc.prefix; !reflect.DeepEqual(got, want) {
+		if got, want := cloudpath.LongestCommonPrefix(tc.input), tc.prefix; !got.Equal(want) {
 			t.Errorf("%v: prefix: got %#v, want %#v", i, got, want)
 		}
-		if got, want := cloudpath.LongestCommonSuffix(tc.input), tc.suffix; !reflect.DeepEqual(got, want) {
+		if got, want := cloudpath.LongestCommonSuffix(tc.input), tc.suffix; !got.Equal(want) {
 			t.Errorf("%v: suffix: got %#v, want %#v", i, got, want)
 		}
 	}
@@ -241,7 +246,7 @@ func TestPrefix(t *testing.T) {
 		if got, want := cloudpath.HasPrefix(tc.input, tc.prefix), tc.has; got != want {
 			t.Errorf("%v: got %v, want %v", i, got, want)
 		}
-		if got, want := cloudpath.TrimPrefix(tc.input, tc.prefix), tc.trimmed; !reflect.DeepEqual(got, want) {
+		if got, want := cloudpath.TrimPrefix(tc.input, tc.prefix), tc.trimmed; !got.Equal(want) {
 			t.Errorf("%v: got %#v, want %#v", i, got, want)
 		}
 	}
@@ -256,7 +261,7 @@ func TestPrefix(t *testing.T) {
 		{sl("/a/b/c"), sl("/a/b/")},
 		{sl("/a/b/c/"), sl("/a/b/c/")},
 	} {
-		if got, want := tc.input.Prefix(), tc.prefix; !reflect.DeepEqual(got, want) {
+		if got, want := tc.input.Prefix(), tc.prefix; !got.Equal(want) {
 			t.Errorf("%v: got %#v, want %#v", i, got, want)
 		}
 	}
@@ -269,10 +274,10 @@ func TestPrefix(t *testing.T) {
 		{sl("a"), sl("a/"), sl("a")},
 		{sl("a/"), sl("a/"), sl("a")},
 	} {
-		if got, want := tc.input.AsPrefix(), tc.prefix; !reflect.DeepEqual(got, want) {
+		if got, want := tc.input.AsPrefix(), tc.prefix; !got.Equal(want) {
 			t.Errorf("%v: got %#v, want %#v", i, got, want)
 		}
-		if got, want := tc.input.AsFilepath(), tc.filepath; !reflect.DeepEqual(got, want) {
+		if got, want := tc.input.AsFilepath(), tc.filepath; !got.Equal(want) {
 			t.Errorf("%v: got %#v, want %#v", i, got, want)
 		}
 	}
@@ -300,11 +305,18 @@ func TestSuffix(t *testing.T) {
 		{sl("/a/b"), sl("a/b/"), sl("/a/b"), false},
 		{sl("/a/b/"), sl("a/b"), sl("/a/b/"), false},
 		{sl("/a/b/"), sl("a/b/"), sl("/"), true},
+
+		// An absolute suffix matches only the whole of an absolute path.
+		{sl("/a/b/c"), sl("/b/c"), sl("/a/b/c"), false},
+		{sl("a/b/c"), sl("/b/c"), sl("a/b/c"), false},
+		{sl("/a/b/c/"), sl("/b/c/"), sl("/a/b/c/"), false},
+		{sl("/a/b/c"), sl("/a/b/c"), sl(""), true},
+		{sl("a/b/c"), sl("/a/b/c"), sl("a/b/c"), false},
 	} {
 		if got, want := tc.input.HasSuffix(tc.suffix), tc.has; got != want {
 			t.Errorf("%v: got %v, want %v", i, got, want)
 		}
-		if got, want := tc.input.TrimSuffix(tc.suffix), tc.trimmed; !reflect.DeepEqual(got, want) {
+		if got, want := tc.input.TrimSuffix(tc.suffix), tc.trimmed; !got.Equal(want) {
 			t.Errorf("%v: got %#v, want %#v", i, got, want)
 		}
 	}
@@ -346,7 +358,7 @@ func TestPop(t *testing.T) {
 		{sl("/a/b/c/"), sl("/a/b/"), "c"},
 	} {
 		rem, popped := tc.input.Pop()
-		if got, want := rem, tc.remainder; !reflect.DeepEqual(got, want) {
+		if got, want := rem, tc.remainder; !got.Equal(want) {
 			t.Errorf("%v: got %#v, want %#v", i, got, want)
 		}
 		if got, want := popped, tc.popped; got != want {
@@ -374,9 +386,16 @@ func TestPush(t *testing.T) {
 		{sl("/a"), "b", sl("/a/b")},
 		{sl("a/"), "b", sl("a/b")},
 		{sl("/a/"), "b", sl("/a/b")},
+
+		// Components are split as Split would, and are relative.
+		{sl(""), "/b/c/", sl("b/c")},
+		{sl("/"), "b/c", sl("/b/c")},
+		{sl("a"), "b//c", sl("a/b/c")},
+		{sl("/a/"), "//b///c//", sl("/a/b/c")},
+		{sl("a/b/"), "c/d", sl("a/b/c/d")},
 	} {
 		pushed := tc.input.Push(tc.push)
-		if got, want := pushed, tc.pushed; !reflect.DeepEqual(got, want) {
+		if got, want := pushed, tc.pushed; !got.Equal(want) {
 			t.Errorf("%v: got %#v, want %#v", i, got, want)
 		}
 		if got, want := pushed.IsFilepath(), true; got != want {
@@ -395,10 +414,10 @@ func TestPush(t *testing.T) {
 		{sl("/a/"), sl("/a")},
 	} {
 		pushed := tc.input.Push("")
-		if got, want := pushed, tc.pushed; !reflect.DeepEqual(got, want) {
+		if got, want := pushed, tc.pushed; !got.Equal(want) {
 			t.Errorf("%v: got %#v, want %#v", i, got, want)
 		}
-		if got, want := pushed, tc.input.AsFilepath(); !reflect.DeepEqual(got, want) {
+		if got, want := pushed, tc.input.AsFilepath(); !got.Equal(want) {
 			t.Errorf("%v: got %#v, want %#v", i, got, want)
 		}
 	}
@@ -417,6 +436,154 @@ func TestString(t *testing.T) {
 	} {
 		if got, want := cloudpath.Split(tc.input, '+').String(), tc.output; got != want {
 			t.Errorf("%v: got %#v, want %#v", i, got, want)
+		}
+	}
+}
+
+func TestComponentsAndBounds(t *testing.T) {
+	p := cloudpath.Split("/a/bb/ccc/", '/')
+	if got := slices.Collect(p.Components()); !slices.Equal(got, []string{"a", "bb", "ccc"}) {
+		t.Errorf("Components: %v", got)
+	}
+	if got := slices.Collect(p.BackwardComponents()); !slices.Equal(got, []string{"ccc", "bb", "a"}) {
+		t.Errorf("BackwardComponents: %v", got)
+	}
+	if p.HasPrefix(cloudpath.Split("/a/bb/ccc/dddd", '/')) {
+		t.Error("longer prefix matched")
+	}
+	if p.HasSuffix(cloudpath.Split("x/a/bb/ccc/", '/')) {
+		t.Error("longer suffix matched")
+	}
+	lcp := cloudpath.LongestCommonPrefix([]cloudpath.T{
+		cloudpath.Split("/a/b/c", '/'),
+		cloudpath.Split("/a", '/'),
+	})
+	if !lcp.Equal(cloudpath.Split("/a", '/')) {
+		t.Errorf("LongestCommonPrefix shorter path: got %v", lcp)
+	}
+}
+
+// collapse is the normalization that Split applies to a path.
+func collapse(s string) string {
+	for strings.Contains(s, "//") {
+		s = strings.ReplaceAll(s, "//", "/")
+	}
+	return s
+}
+
+func components(s string) []string {
+	var out []string
+	for c := range strings.SplitSeq(s, "/") {
+		if c != "" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// TestOperationInvariants compares the operations on T, which work on an
+// index of separator offsets, with the same operations on the strings and the
+// component lists, for random paths. Every T that is derived must also be
+// the same as splitting its own string form.
+func TestOperationInvariants(t *testing.T) {
+	r := rand.New(rand.NewSource(1)) // #nosec G404 -- a fixed seed is wanted.
+	parts := []string{"a", "b", "ab", "/", "/", "//", "c"}
+	gen := func() string {
+		var sb strings.Builder
+		for range r.Intn(6) {
+			sb.WriteString(parts[r.Intn(len(parts))])
+		}
+		return sb.String()
+	}
+	for range 20000 {
+		in := gen()
+		p := cloudpath.Split(in, '/')
+		checkSplit(t, in, p)
+		if p.IsEmpty() {
+			continue
+		}
+		checkDerived(t, in, p)
+		checkPush(t, in, p, gen())
+		checkHasPrefixSuffix(t, p, cloudpath.Split(gen(), '/'))
+	}
+}
+
+func checkSplit(t *testing.T, in string, p cloudpath.T) {
+	t.Helper()
+	want := collapse(in)
+	if got := p.String(); got != want {
+		t.Fatalf("String(%q) = %q, want %q", in, got, want)
+	}
+	wc := components(want)
+	if got := slices.Collect(p.Components()); !slices.Equal(got, wc) || p.Len() != len(wc) {
+		t.Fatalf("Components(%q) = %v, want %v", in, got, wc)
+	}
+	if got, w := p.Join('\\'), strings.ReplaceAll(want, "/", "\\"); got != w {
+		t.Fatalf("Join(%q) = %q, want %q", in, got, w)
+	}
+}
+
+func checkCanonical(t *testing.T, what, in string, got cloudpath.T) {
+	t.Helper()
+	if want := cloudpath.Split(got.String(), '/'); !want.Equal(got) {
+		t.Errorf("%s(%q): %q is not canonical", what, in, got.String())
+	}
+}
+
+func checkDerived(t *testing.T, in string, p cloudpath.T) {
+	t.Helper()
+	want := collapse(in)
+	wc := components(want)
+	checkCanonical(t, "AsPrefix", in, p.AsPrefix())
+	checkCanonical(t, "AsFilepath", in, p.AsFilepath())
+	checkCanonical(t, "Prefix", in, p.Prefix())
+	if p.IsRoot() {
+		return
+	}
+	if got := p.AsPrefix().AsFilepath().String(); got != strings.TrimSuffix(want, "/") {
+		t.Fatalf("AsPrefix/AsFilepath(%q) = %q", in, got)
+	}
+	rem, base := p.Pop()
+	checkCanonical(t, "Pop", in, rem)
+	if base != wc[len(wc)-1] {
+		t.Fatalf("Pop(%q) base = %q, want %q", in, base, wc[len(wc)-1])
+	}
+	if got := rem.Push(base).String(); got != strings.TrimSuffix(want, "/") {
+		t.Fatalf("Pop/Push(%q) = %q", in, got)
+	}
+}
+
+// checkPush pushes comp, which may contain interior separators.
+func checkPush(t *testing.T, in string, p cloudpath.T, comp string) {
+	t.Helper()
+	pushed := p.Push(comp)
+	checkCanonical(t, "Push", in+" + "+comp, pushed)
+	want := slices.Concat(components(collapse(in)), components(comp))
+	if got := slices.Collect(pushed.Components()); !slices.Equal(got, want) {
+		t.Fatalf("Push(%q, %q) components = %v, want %v", in, comp, got, want)
+	}
+	if len(components(comp)) > 0 && !pushed.IsFilepath() {
+		t.Fatalf("Push(%q, %q) is not a filepath", in, comp)
+	}
+}
+
+// checkHasPrefixSuffix checks that a true result agrees with the component
+// lists, an absolute suffix only matching the whole of an absolute path.
+func checkHasPrefixSuffix(t *testing.T, p, q cloudpath.T) {
+	t.Helper()
+	if q.IsEmpty() {
+		return
+	}
+	pc, qc := slices.Collect(p.Components()), slices.Collect(q.Components())
+	if p.IsAbsolute() == q.IsAbsolute() && p.HasPrefix(q) {
+		if len(qc) > len(pc) || !slices.Equal(pc[:len(qc)], qc) {
+			t.Fatalf("HasPrefix(%q, %q) is true but the components differ", p, q)
+		}
+	}
+	if p.HasSuffix(q) {
+		if len(qc) > len(pc) || !slices.Equal(pc[len(pc)-len(qc):], qc) ||
+			(q.IsAbsolute() && (!p.IsAbsolute() || len(qc) != len(pc))) {
+			t.Fatalf("HasSuffix(%q, %q) is true but the components differ", p, q)
 		}
 	}
 }

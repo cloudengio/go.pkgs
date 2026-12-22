@@ -62,7 +62,7 @@ func TestGoogleCloudStorage(t *testing.T) {
 		},
 		{
 			"https://storage.googleapis.com/download/storage/v1/b/bucket/o/path",
-			cloudpath.GoogleCloudStorage, "storage.googleapis.com", "", "bucket", "/bucket/o/path", "/path", '/', nil,
+			cloudpath.GoogleCloudStorage, "storage.googleapis.com", "", "bucket", "/bucket/o/path", "path", '/', nil,
 		},
 		{
 			"https://storage.googleapis.com/upload/storage/v1/b/bucket/o?name=/path",
@@ -89,6 +89,7 @@ func TestGoogleCloudStorage(t *testing.T) {
 		`\\host\share\a`,
 		"https://storage.googleapis.com",
 		"https://storage.googleapis.com/wrong/prefix",
+		"https://storage.googleapis.com/upload/storage/v1/b/bucket/other",
 	}); err != nil {
 		t.Errorf("%v", err)
 	}

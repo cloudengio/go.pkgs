@@ -18,12 +18,12 @@ Cloud Storage support URLs: eg. storage.cloud.google.com/bucket/obj.
 
 cloudpath provides operations for extracting both metadata and the path
 component, and operations for working with the extracted path directly.
-A common usage is to determine the 'scheme' (eg. s3, windows,
-unix etc) of a filename and to then operate on it appropriately.
-cloudpath represents a 'path' as a slice of strings to simplify
-often performed operations such as finding common prefixes, suffixes
-that are aware of the structure of the path. For example it should
-be possible to easily determine that s3://bucket/a/b is a prefix of
+A common usage is to determine the 'scheme' (eg. s3, windows, unix etc) of
+a filename and to then operate on it appropriately. cloudpath represents
+a 'path' as an immutable normalized string with an index of separator
+byte offsets to simplify operations such as finding common prefixes and
+suffixes that are aware of the structure of the path. For example it
+should be possible to easily determine that s3://bucket/a/b is a prefix of
 https://s3.us-west-2.amazonaws.com/bucket/a/b/c.
 
 All of the metadata for a path is represented using the Match type.
@@ -52,22 +52,22 @@ const (
 
 
 ## Functions
-### Func Base
+### Func BaseRaw
 ```go
-func Base(scheme string, separator byte, path string) string
+func BaseRaw(scheme string, separator byte, path string) string
 ```
-Base is like path.Base but for cloud storage paths which may include a
+BaseRaw is like path.Base but for cloud storage paths which may include a
 scheme (eg. s3://). It does not support URI host names, parameters etc.
 In particular:
   - the scheme parameter should include the trailing :// or be the empty
     string.
   - a trailing separator means that the path is a prefix with an empty base
-    and hence Base returns "".
+    and hence BaseRaw returns "".
   - the returned basename never includes the supplied scheme.
 
 ### Func HasPrefix
 ```go
-func HasPrefix(path, prefix []string) bool
+func HasPrefix(path, prefix T) bool
 ```
 HasPrefix returns true if path has the specified prefix.
 
@@ -83,13 +83,14 @@ func IsLocal(path string) bool
 ```
 IsLocal calls DefaultMatchers.IsLocal(path).
 
-### Func Join
+### Func JoinRaw
 ```go
-func Join(sep byte, components []string) string
+func JoinRaw(sep byte, components ...string) string
 ```
-Join will join the supplied components using the supplied separator
-behaviour appropriate for cloud storage paths that do not elide multiple
-contiguous separators. It behaves as follows:
+JoinRaw joins the supplied components using the supplied separator without
+collapsing multiple contiguous separators, which is appropriate for cloud
+storage paths where repeated separators may be significant. It behaves as
+follows:
   - empty components are ignored.
   - trailing instances of sep are preserved.
   - separators are added only when not already present as a trailing
@@ -116,11 +117,11 @@ func Path(path string) (string, rune)
 ```
 Path calls DefaultMatchers.Path(path).
 
-### Func Prefix
+### Func PrefixRaw
 ```go
-func Prefix(scheme string, separator byte, path string) string
+func PrefixRaw(scheme string, separator byte, path string) string
 ```
-Prefix is like path.Dir but for cloud storage paths which may include a
+PrefixRaw is like path.Dir but for cloud storage paths which may include a
 scheme (eg. s3:///). It does not support URI host names, parameters etc.
 In particular:
   - the scheme parameter should include the trailing :// or be the empty
@@ -267,7 +268,7 @@ Host returns the host component of the path if there is one.
 
 
 ```go
-func (ms *MatcherSpec) IsLocal(path string) bool
+func (ms MatcherSpec) IsLocal(path string) bool
 ```
 IsLocal returns true if the path is for a local filesystem.
 
@@ -285,7 +286,7 @@ Match applies all of the matchers in turn to match the supplied path.
 
 
 ```go
-func (ms *MatcherSpec) Parameters(path string) map[string][]string
+func (ms MatcherSpec) Parameters(path string) map[string][]string
 ```
 Parameters returns the parameters in path, if any. If no parameters are
 present an empty (rather than nil), map is returned.
@@ -320,38 +321,15 @@ Volume returns the filesystem specific volume, if any, encoded in the path.
 
 ### Type T
 ```go
-type T []string
+type T struct {
+	// contains filtered or unexported fields
+}
 ```
-T represents a cloudpath. Instances of T are created from native storage
-system paths and/or URLs and are designed to retain the following
-information.
- 1. the path was absolute vs relative.
- 2. the path was a prefix or a filepath.
- 3. a path of zero length is represented as a nil slice and not an empty
-    slice.
-
-Redundant information is discarded:
- 1. multiple consecutive instances of separator are treated as a single
-    separator.
-
-The resulting format is as follows:
- 1. a relative path, ie. one that does not start with a separator has an
-    empty string as the first item in the slice
- 2. a path that ends with a separator has an empty string as the final
-    component of the path
-
-For example:
-
-    ""         => []                 // empty
-    "/"        => ["", ""]           // absolute, prefix, IsRoot is true
-    "/abc"     => ["", "abc"]        // absolute, filepath
-    "abc"      => ["abc"]            // relative, filepath
-    "/abc/"    => ["", "abc", ""]    // absolute, prefix, IsRoot is false
-    "abc/"     => ["abc", ""]        // relative, prefix
-
-T is defined as a type rather than using []string directly to avoid clients
-of this package misinterpreting the above rules and incorrectly manipulating
-the string slice.
+T represents a normalized cloudpath. Instances of T are created from
+native storage system paths and/or URLs and retain whether the path was
+absolute vs. relative and whether it was a prefix (trailing separator) vs.
+a filepath. Multiple consecutive separators are collapsed to a single
+separator. The zero value of T represents the empty path "".
 
 ### Functions
 
@@ -372,114 +350,167 @@ cloudpaths.
 ```go
 func Split(path string, separator rune) T
 ```
-Split slices path into an instance of T.
+Split slices path into an instance of T, collapsing consecutive instances of
+separator.
 
 
 ```go
 func SplitPath(path string) T
 ```
-SplitPath calls Split with the results of cloudpath.Split(path).
+SplitPath calls Split with the results of Path(path).
 
 
 ```go
-func TrimPrefix(path, prefix []string) T
+func TrimPrefix(path, prefix T) T
 ```
-TrimPrefix removes the specified prefix from path. It returns nil if path
-and suffix are identical.
+TrimPrefix removes the specified prefix from path. It returns the empty T{}
+if path and prefix are identical.
 
 
 
 ### Methods
 
 ```go
-func (path T) AsFilepath() T
+func (t T) AsFilepath() T
 ```
-AsFilepath returns path as a filepath if it is not already one provided that
-is not a root or empty.
+AsFilepath returns t as a filepath if it is not already one, provided that
+it is not root or empty.
 
 
 ```go
-func (path T) AsPrefix() T
+func (t T) AsPrefix() T
 ```
-AsPrefix returns path as a path prefix if it is not already one.
+AsPrefix returns t as a path prefix if it is not already one.
 
 
 ```go
-func (path T) Base() string
+func (t T) At(i int) string
 ```
-Base returns the 'base', or 'filename' component of path, ie. the last one.
-If the path is a prefix then an empty string is returned.
+At returns the i-th named component of t without allocating. It panics if i
+< 0 or i >= t.Len().
 
 
 ```go
-func (path T) HasSuffix(suffix T) bool
+func (t T) BackwardComponents() iter.Seq[string]
 ```
-HasSuffix returns true if path has the specified suffix.
+BackwardComponents returns an iterator over the named components of t in
+reverse order.
 
 
 ```go
-func (path T) IsAbsolute() bool
+func (t T) Base() string
 ```
-IsAbsolute returns true if the components were derived from an absolute
-path.
+Base returns the 'base', or 'filename' component of t, ie. the last one.
+If t is empty or a prefix, an empty string is returned.
 
 
 ```go
-func (path T) IsFilepath() bool
+func (t T) Components() iter.Seq[string]
+```
+Components returns an iterator over the named components of t in order.
+
+
+```go
+func (t T) Equal(other T) bool
+```
+Equal reports whether t and other represent the same normalized path and
+separator.
+
+
+```go
+func (t T) HasPrefix(prefix T) bool
+```
+HasPrefix returns true if t has the specified prefix.
+
+
+```go
+func (t T) HasSuffix(suffix T) bool
+```
+HasSuffix returns true if t has the specified suffix.
+
+
+```go
+func (t T) IsAbsolute() bool
+```
+IsAbsolute returns true if the path was derived from an absolute path.
+
+
+```go
+func (t T) IsEmpty() bool
+```
+IsEmpty returns true if t represents the empty path "".
+
+
+```go
+func (t T) IsFilepath() bool
 ```
 IsFilepath returns true if the path was derived from a filepath.
 
 
 ```go
-func (path T) IsRoot() bool
+func (t T) IsRoot() bool
 ```
-IsRoot returns true if the path was a derived from the 'root', ie. a single
+IsRoot returns true if the path was derived from the 'root', ie. a single
 separator such as /.
 
 
 ```go
-func (path T) Join(separator rune) string
+func (t T) Join(separator rune) string
 ```
-Join creates a string path from the supplied components. It follows the
-rules specified for Join. It is the inverse of Split, that is, newPath ==
-origPath for:
-
-    newPath = Join(sep, Split(origPath,sep)...)
+Join creates a string path from t using separator. If separator matches the
+separator t was split with, Join returns t.data with zero allocations.
 
 
 ```go
-func (path T) Pop() (T, string)
+func (t T) Len() int
 ```
-Pop returns a new cloudpath.T with the trailing component removed and
-returned. Pop on a path for which IsRoot is true will return the root again.
-IsFilepath will always be false for the returned cloudpath.T.
+Len returns the number of named path components in t. Both "" and root "/"
+have 0 components.
 
 
 ```go
-func (path T) Prefix() T
+func (t T) Pop() (T, string)
 ```
-Prefix returns the prefix component of a path.
+Pop returns a new T with the trailing component removed and returned. Pop on
+a path for which IsRoot is true will return the root again. IsFilepath will
+always be false for the returned T.
 
 
 ```go
-func (path T) Push(p string) T
+func (t T) Prefix() T
 ```
-Push returns a new cloudpath.T with the supplied component appended.
-IsFilePath will always be true for the returned value unless p is an empty
-string in which case Push is equivalent to path.AsFilePath().
+Prefix returns the prefix component of t.
 
 
 ```go
-func (path T) String() string
+func (t T) Push(comp string) T
 ```
-String implements stringer. It calls path.Join with / as the separator.
+Push returns a new T with the supplied component appended. IsFilepath
+will always be true for the returned value unless comp is empty, or only
+separators, in which case Push is equivalent to t.AsFilepath().
+
+comp is treated as a relative path: leading and trailing separators are
+dropped and consecutive separators collapsed, as Split would, so that
+pushing "a/b" appends the two components "a" and "b".
 
 
 ```go
-func (path T) TrimSuffix(suffix T) T
+func (t T) String() string
 ```
-TrimSuffix removes the specified suffix from path. It returns nil if path
-and suffix are identical.
+String implements fmt.Stringer. It calls t.Join('/').
+
+
+```go
+func (t T) TrimPrefix(prefix T) T
+```
+TrimPrefix removes the specified prefix from t.
+
+
+```go
+func (t T) TrimSuffix(suffix T) T
+```
+TrimSuffix removes the specified suffix from t. It returns the empty T{} if
+t and suffix are identical.
 
 
 
