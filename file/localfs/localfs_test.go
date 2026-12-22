@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -303,6 +304,112 @@ func TestRootedFS(t *testing.T) {
 	}
 	if _, err := os.Stat(diskPath); !os.IsNotExist(err) {
 		t.Errorf("file still exists on disk")
+	}
+}
+
+// fileURL returns the file:// URI for the local path p, using forward slashes
+// and a leading slash before any Windows drive, as in file:///c:/dir.
+func fileURL(p string) string {
+	p = filepath.ToSlash(p)
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	return "file://" + p
+}
+
+func TestFileURI(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	uriDir := fileURL(dir)
+	lfs := localfs.New()
+
+	subURI := lfs.Join(uriDir, "sub")
+	if err := lfs.EnsurePrefix(ctx, subURI, 0o700); err != nil {
+		t.Fatalf("EnsurePrefix: %v", err)
+	}
+	fileURI := "file://localhost" + strings.TrimPrefix(fileURL(filepath.Join(subURI, "hello.txt")), "file://")
+	if err := lfs.WriteFileCtx(ctx, fileURI, []byte("hello"), 0o600); err != nil {
+		t.Fatalf("WriteFileCtx: %v", err)
+	}
+	got, err := lfs.ReadFileCtx(ctx, fileURI)
+	if err != nil || string(got) != "hello" {
+		t.Fatalf("ReadFileCtx: got %q, %v", got, err)
+	}
+	info, err := lfs.Stat(ctx, fileURI)
+	if err != nil || info.Name() != "hello.txt" {
+		t.Fatalf("Stat: %+v, %v", info, err)
+	}
+	if got, want := lfs.Base(fileURI), "hello.txt"; got != want {
+		t.Errorf("Base: got %q, want %q", got, want)
+	}
+
+	sc := lfs.LevelScanner(fileURL(subURI))
+	if !sc.Scan(ctx, 10) {
+		t.Fatalf("LevelScanner.Scan failed: %v", sc.Err())
+	}
+	if ents := sc.Contents(); len(ents) != 1 || ents[0].Name != "hello.txt" {
+		t.Errorf("LevelScanner contents: %+v", ents)
+	}
+
+	rfs := localfs.NewRoot(uriDir)
+	got, err = rfs.ReadFileCtx(ctx, "file:///sub/hello.txt")
+	if err != nil || string(got) != "hello" {
+		t.Fatalf("R.ReadFileCtx: got %q, %v", got, err)
+	}
+	if err := lfs.Delete(ctx, fileURI); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+}
+
+// A file:// URI naming another host must fail, not operate on the same path
+// on this machine.
+func TestFileURIRemoteHost(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	name := filepath.Join(dir, "hello.txt")
+	if err := os.WriteFile(name, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lfs := localfs.New()
+	local := "file://localhost" + strings.TrimPrefix(fileURL(name), "file://")
+	remote := "file://remotehost" + strings.TrimPrefix(fileURL(name), "file://")
+	if _, err := lfs.ReadFileCtx(ctx, local); err != nil {
+		t.Errorf("localhost: %v", err)
+	}
+	if _, err := lfs.ReadFileCtx(ctx, strings.Replace(local, "localhost", "LOCALHOST", 1)); err != nil {
+		t.Errorf("LOCALHOST: %v", err)
+	}
+	if _, err := lfs.ReadFileCtx(ctx, remote); err == nil {
+		t.Error("a remote host was treated as local")
+	}
+	if _, err := lfs.Stat(ctx, remote); err == nil {
+		t.Error("Stat: a remote host was treated as local")
+	}
+	if err := lfs.Delete(ctx, remote); err == nil {
+		t.Error("Delete: a remote host was treated as local")
+	}
+	if _, err := os.Stat(name); err != nil {
+		t.Errorf("the file was removed: %v", err)
+	}
+}
+
+// A file:// URI given to a rooted filesystem is relative to its root, with or
+// without a Windows drive.
+func TestRootedFileURIWithDrive(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sub", "hello.txt"), []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rfs := localfs.NewRoot(dir)
+	for _, name := range []string{"file:///sub/hello.txt", "file:///c:/sub/hello.txt", "file://localhost/C:/sub/hello.txt", "sub/hello.txt"} {
+		got, err := rfs.ReadFileCtx(ctx, name)
+		if err != nil || string(got) != "hello" {
+			t.Errorf("%s: got %q, %v", name, got, err)
+		}
 	}
 }
 

@@ -1,5 +1,7 @@
 cloudeng.io/debug v0.0.0-20260527194618-4cb6d4558850 h1:gUar3YNqSdi+uvszdB44uBuutJnWWZX1lzAzlT/Y0IA=
 cloudeng.io/debug v0.0.0-20260527194618-4cb6d4558850/go.mod h1:MECwal0eFhXI3wixLVjNGnXohW4qGQRg+J68yQWmi9k=
+cloudeng.io/path v0.0.10-0.20261211200254-402a023bdfa8 h1:K3dlTYhSKNvYlp8l8zSPEazq9YkQc6VALjT8hXQLhsg=
+cloudeng.io/path v0.0.10-0.20261211200254-402a023bdfa8/go.mod h1:zPmblfrwK4buUgdQqP9o/Slku1dylfOk+lGbgiN0xeE=
 cloudeng.io/sys v0.0.0-20261213005701-54057fd3561a h1:lkmj2exLTPnHfNWNmTDhW4Jo20Ox4ov1UGT2dnpHFmc=
 cloudeng.io/sys v0.0.0-20261213005701-54057fd3561a/go.mod h1:kAdUsj8Dg06eEDSXH4WWcQ0hfDtb9HtBsWCekgYZm24=
 cloudeng.io/windows v0.0.0-20261213010356-000921b92db1 h1:0XSLc+f3zzTUH6YUOnFVyrvgUV9NaYX3XADo7sTKRwU=
