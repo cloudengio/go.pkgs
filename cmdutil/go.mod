@@ -39,3 +39,5 @@ replace cloudeng.io/algo => ../algo
 replace cloudeng.io/os => ../os
 
 replace cloudeng.io/types => ../types
+
+replace cloudeng.io/path => ../path
