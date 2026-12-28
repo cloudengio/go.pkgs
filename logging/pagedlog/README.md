@@ -96,13 +96,14 @@ at the start of a line or at the end of the file. The zero Cursor refers to
 no position.
 
 A file is identified by its device, its inode (file index on Windows) and,
-where the system and file system record one, its birth (creation) time. File
-systems reuse the inodes of deleted files, and the birth time distinguishes
-the new file from the old in all but rare cases, such as a file created
-within the same tick of a coarse file system clock as the deleted one. A
-fingerprint of the file's first line detects a file that has been rewritten
-in place, and also a reused inode where the birth time is not available,
-unless the new file starts with the same line.
+where the system and file system record one, its birth (creation) time,
+as returned by cloudeng.io/sys/fileid. File systems reuse the inodes of
+deleted files, and the birth time distinguishes the new file from the old in
+all but rare cases, such as a file created within the same tick of a coarse
+file system clock as the deleted one. A fingerprint of the file's first line
+detects a file that has been rewritten in place, and also a reused inode
+where the birth time is not available, unless the new file starts with the
+same line.
 
 Only cursors returned by a Reader carry the device, birth time and
 fingerprint; a Cursor created from File and Offset alone matches any file

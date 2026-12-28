@@ -42,7 +42,8 @@ import (
 // no position.
 //
 // A file is identified by its device, its inode (file index on Windows) and,
-// where the system and file system record one, its birth (creation) time.
+// where the system and file system record one, its birth (creation) time,
+// as returned by cloudeng.io/sys/fileid.
 // File systems reuse the inodes of deleted files, and the birth time
 // distinguishes the new file from the old in all but rare cases, such as a
 // file created within the same tick of a coarse file system clock as the

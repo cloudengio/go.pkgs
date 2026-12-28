@@ -12,45 +12,37 @@ import (
 	"io"
 	"io/fs"
 	"os"
+
+	"cloudeng.io/sys/fileid"
 )
 
 const sigPrefixLimit = 256
 
-// fileID identifies a file: its device (or volume), its inode (or file
-// index) and its birth (creation) time, in nanoseconds since the Unix epoch,
-// or 0 where the system or file system does not record one. The inode alone
-// is not enough since file systems reuse the inodes of deleted files, and
-// is unique only within a device.
-type fileID struct {
-	dev   uint64
-	ino   uint64
-	btime int64
-}
-
 // matches reports whether c may refer to the file with identity id. The
 // device and birth time are compared only if known for both: they are zero
-// in a Cursor created by a caller rather than returned by a Reader.
-func (id fileID) matches(c Cursor) bool {
-	if id.ino != c.File {
+// in a Cursor created by a caller rather than returned by a Reader, and the
+// birth time is zero where the system or file system does not record one.
+func matches(id fileid.ID, c Cursor) bool {
+	if id.Inode != c.File {
 		return false
 	}
-	if c.dev != 0 && id.dev != c.dev {
+	if c.dev != 0 && id.Device != c.dev {
 		return false
 	}
-	return c.btime == 0 || id.btime == 0 || id.btime == c.btime
+	return c.btime == 0 || id.Birth == 0 || id.Birth == c.btime
 }
 
 // file is an open file of a log, with its identity, start-of-file fingerprint,
 // and size when opened.
 type file struct {
 	f    *os.File
-	id   fileID
+	id   fileid.ID
 	sig  uint64
 	size int64
 }
 
 func (f file) cursor(offset int64) Cursor {
-	return Cursor{File: f.id.ino, Offset: offset, dev: f.id.dev, btime: f.id.btime, sig: f.sig}
+	return Cursor{File: f.id.Inode, Offset: offset, dev: f.id.Device, btime: f.id.Birth, sig: f.sig}
 }
 
 // fileSig returns a non-zero FNV-1a fingerprint of the first line of f, or
@@ -109,7 +101,7 @@ func openSnapshot(names []string) (snapshot, error) {
 			s.close()
 			return nil, err
 		}
-		id, size, err := identify(f)
+		id, size, err := fileid.Get(f)
 		if err != nil {
 			_ = f.Close()
 			s.close()
@@ -137,7 +129,7 @@ func (s snapshot) close() {
 }
 
 // indexID returns the index of the file with identity id, or -1.
-func (s snapshot) indexID(id fileID) int {
+func (s snapshot) indexID(id fileid.ID) int {
 	for i, f := range s {
 		if f.id == id {
 			return i
@@ -151,7 +143,7 @@ func (s snapshot) indexID(id fileID) int {
 // returned: truncated to before c, or with a different first line.
 func (s snapshot) find(c Cursor) (int, bool) {
 	for i, f := range s {
-		if f.id.matches(c) {
+		if matches(f.id, c) {
 			rewritten := c.Offset > f.size || (c.sig != 0 && f.sig != c.sig)
 			return i, rewritten
 		}

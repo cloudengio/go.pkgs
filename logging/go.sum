@@ -1,2 +1,4 @@
+cloudeng.io/sys v0.0.0-20261228224046-f52e6dac40a0 h1:+jkxmjLDmsvaGG7hW/sY4HnBcU7I9XUhg46nPWO/Qpg=
+cloudeng.io/sys v0.0.0-20261228224046-f52e6dac40a0/go.mod h1:YT4EyLjLMyO9MS45k1BklS2aTS7bMpMecTOGEJMGNtY=
 golang.org/x/sys v0.51.0 h1:GiQbI5SIsPK6ijvHbEJTccHfVpu1NeUOzk2I0ojkU/s=
 golang.org/x/sys v0.51.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
