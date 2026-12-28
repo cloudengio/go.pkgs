@@ -234,7 +234,7 @@ func TestConfigHookOverrideStoreOptionsAndMessages(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "overrides", "settings.json"))
-	if err != nil || !strings.Contains(string(data), `"Min"`) && !strings.Contains(string(data), `"min"`) {
+	if err != nil || !strings.Contains(string(data), "min:") {
 		t.Errorf("SaveFull not applied: %q, %v", data, err)
 	}
 

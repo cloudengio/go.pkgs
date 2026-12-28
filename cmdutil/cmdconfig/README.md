@@ -556,11 +556,11 @@ SaveMode controls what Store.Update writes to the override store.
 ### SaveDiff, SaveFull
 ```go
 const (
-	// SaveDiff writes only the JSON fields that differ from the static base
-	// configuration (via cmdjson.Diff), so future changes to unrelated fields
+	// SaveDiff writes only the YAML fields that differ from the static base
+	// configuration (via cmdyaml.Diff), so future changes to unrelated fields
 	// in the static configuration files continue to take effect.
 	SaveDiff SaveMode = iota
-	// SaveFull writes the entire configuration struct as JSON.
+	// SaveFull writes the entire configuration struct as YAML.
 	SaveFull
 )
 ```
@@ -603,7 +603,7 @@ type Store[T any] struct {
 }
 ```
 Store manages a configuration of type T composed of static configuration
-files (loaded via Spec.FS, local or remote) overlaid with dynamic JSON
+files (loaded via Spec.FS, local or remote) overlaid with dynamic YAML/JSON
 overrides persisted in an objstore.Store. It is safe for concurrent use.
 
 ### Functions
@@ -661,16 +661,12 @@ func (s *Store[T]) Update(ctx context.Context, fn func(*T) error) error
 Update atomically reads the latest overrides from the override store,
 applies them onto the static base configuration, invokes fn(&cfg), validates
 cfg if T implements Validate() error, persists the resulting overrides
-(as a sparse diff by default, or full JSON with WithSaveMode(SaveFull)),
+(as a sparse diff by default, or full YAML with WithSaveMode(SaveFull)),
 and updates the in-memory configuration on success. Concurrent calls are
 serialized, and fn may be called more than once, if the update is retried
 because another process changed the overrides, so it must have no effects
 other than on its argument. It must not call back into the Store, other than
 Get.
-
-T is cloned via encoding/json, so it must round-trip through it: fields
-tagged json:"-", unexported fields, and types that can only be marshaled as
-YAML are lost.
 
 
 
