@@ -466,6 +466,53 @@ func TestTruncation(t *testing.T) {
 	}
 }
 
+func appendLines(t *testing.T, name string, lines ...string) {
+	t.Helper()
+	f, err := os.OpenFile(name, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(strings.Join(lines, "")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestCopyTruncate simulates copytruncate rotation, which copies the log to
+// a new backup file and truncates the log in place, which is then appended
+// to beyond the position previously read to.
+func TestCopyTruncate(t *testing.T) {
+	dir := t.TempDir()
+	name := filepath.Join(dir, "app.log")
+	backup := name + ".1"
+	writeLines(t, name, `{"n":0}`+"\n", `{"n":1}`+"\n")
+	r := pagedlog.NewReader(pagedlog.JSONDecoder[rec](), []string{name, backup})
+	_, next := readAllForward(t, r, pagedlog.Cursor{}, 10)
+
+	writeLines(t, backup, `{"n":0}`+"\n", `{"n":1}`+"\n") // the copy
+	if err := os.Truncate(name, 0); err != nil {
+		t.Fatal(err)
+	}
+	appendLines(t, name, `{"n":2}`+"\n", `{"n":3}`+"\n", `{"n":4}`+"\n")
+
+	page, err := r.After(t.Context(), next, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ns(values(page.Entries)); !page.Reset || !slices.Equal(got, []int{2, 3, 4}) {
+		t.Errorf("After: got %v, reset %v", got, page.Reset)
+	}
+	if page, err := r.Before(t.Context(), next, 10); err != nil || len(page.Entries) != 0 || page.HasMore {
+		t.Errorf("Before: %+v, %v", page, err)
+	}
+	// The backup's entries are still read when paging backwards from the end.
+	if got := readAllBackward(t, r, 2); !slices.Equal(got, []int{4, 3, 2, 1, 0}) {
+		t.Errorf("backward: got %v", got)
+	}
+}
+
 func TestEmptyAndMissing(t *testing.T) {
 	dir := t.TempDir()
 	missing := filepath.Join(dir, "missing.jsonl")

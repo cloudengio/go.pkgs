@@ -16,24 +16,49 @@ import (
 
 const sigPrefixLimit = 256
 
+// fileID identifies a file: its device (or volume), its inode (or file
+// index) and its birth (creation) time, in nanoseconds since the Unix epoch,
+// or 0 where the system or file system does not record one. The inode alone
+// is not enough since file systems reuse the inodes of deleted files, and
+// is unique only within a device.
+type fileID struct {
+	dev   uint64
+	ino   uint64
+	btime int64
+}
+
+// matches reports whether c may refer to the file with identity id. The
+// device and birth time are compared only if known for both: they are zero
+// in a Cursor created by a caller rather than returned by a Reader.
+func (id fileID) matches(c Cursor) bool {
+	if id.ino != c.File {
+		return false
+	}
+	if c.dev != 0 && id.dev != c.dev {
+		return false
+	}
+	return c.btime == 0 || id.btime == 0 || id.btime == c.btime
+}
+
 // file is an open file of a log, with its identity, start-of-file fingerprint,
 // and size when opened.
 type file struct {
 	f    *os.File
-	id   uint64
+	id   fileID
 	sig  uint64
 	size int64
 }
 
 func (f file) cursor(offset int64) Cursor {
-	return Cursor{File: f.id, Offset: offset, sig: f.sig}
+	return Cursor{File: f.id.ino, Offset: offset, dev: f.id.dev, btime: f.id.btime, sig: f.sig}
 }
 
-// fileSig returns a non-zero FNV-1a fingerprint of the first complete line
-// (up to sigPrefixLimit bytes) of f, or 0 if the file does not yet have a
-// complete line or sigPrefixLimit bytes. Because logs are append-only, this
-// fingerprint is stable across appends and rotations, and changes if a deleted
-// file's inode is reused for a new file.
+// fileSig returns a non-zero FNV-1a fingerprint of the first line of f, or
+// of its first sigPrefixLimit bytes if that line is longer, or 0 if the first
+// line is incomplete and shorter than sigPrefixLimit. Since logs are only
+// appended to, the fingerprint of a file is stable once set, and usually
+// changes when a file is truncated and rewritten in place, unless it starts
+// with the same line, e.g. a fixed header.
 func fileSig(f *os.File, size int64) (uint64, error) {
 	if size == 0 {
 		return 0, nil
@@ -90,7 +115,7 @@ func openSnapshot(names []string) (snapshot, error) {
 			s.close()
 			return nil, err
 		}
-		if s.indexID(id) >= 0 {
+		if s.indexID(id) >= 0 { // e.g. renamed by rotation while being opened
 			_ = f.Close()
 			continue
 		}
@@ -111,7 +136,8 @@ func (s snapshot) close() {
 	}
 }
 
-func (s snapshot) indexID(id uint64) int {
+// indexID returns the index of the file with identity id, or -1.
+func (s snapshot) indexID(id fileID) int {
 	for i, f := range s {
 		if f.id == id {
 			return i
@@ -120,23 +146,22 @@ func (s snapshot) indexID(id uint64) int {
 	return -1
 }
 
-// index returns the index of the file matching c, or -1.
-func (s snapshot) index(c Cursor) int {
+// find returns the index of c's file, or -1 if it is no longer part of the
+// log, and whether that file has been rewritten in place since c was
+// returned: truncated to before c, or with a different first line.
+func (s snapshot) find(c Cursor) (int, bool) {
 	for i, f := range s {
-		if f.id != c.File {
-			continue
+		if f.id.matches(c) {
+			rewritten := c.Offset > f.size || (c.sig != 0 && f.sig != c.sig)
+			return i, rewritten
 		}
-		if c.sig != 0 && f.sig != c.sig {
-			continue
-		}
-		return i
 	}
-	return -1
+	return -1, false
 }
 
 // dataBefore reports whether the log has any data before c.
 func (s snapshot) dataBefore(c Cursor) bool {
-	idx := s.index(c)
+	idx, _ := s.find(c)
 	if idx < 0 {
 		return false
 	}
@@ -153,7 +178,7 @@ func (s snapshot) dataBefore(c Cursor) bool {
 
 // dataAfter reports whether the log has any data after c.
 func (s snapshot) dataAfter(c Cursor) bool {
-	idx := s.index(c)
+	idx, _ := s.find(c)
 	if idx < 0 {
 		idx = len(s)
 	} else if s[idx].size > c.Offset {

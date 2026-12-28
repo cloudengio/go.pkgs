@@ -52,7 +52,8 @@ func (r *Reader[T]) Latest(ctx context.Context, limit int) (Page[T], error) {
 }
 
 // Before returns up to limit of the entries before c, newest first. The page
-// is empty if c's file no longer exists.
+// is empty if c's file is no longer part of the log or has been rewritten in
+// place, see Cursor.
 func (r *Reader[T]) Before(ctx context.Context, c Cursor, limit int) (Page[T], error) {
 	if limit <= 0 {
 		return Page[T]{}, nil
@@ -62,17 +63,18 @@ func (r *Reader[T]) Before(ctx context.Context, c Cursor, limit int) (Page[T], e
 		return Page[T]{}, err
 	}
 	defer s.close()
-	idx := s.index(c)
-	if idx < 0 {
+	idx, rewritten := s.find(c)
+	if idx < 0 || rewritten {
 		return Page[T]{}, nil
 	}
 	return r.backward(ctx, s, idx, c.Offset, limit)
 }
 
 // After returns up to limit of the entries after c, oldest first, or of the
-// log's oldest entries if c is the zero Cursor. If c's file no longer exists,
-// reading starts from the oldest entry, and if it has been truncated to
-// before c, from the start of the file; in either case Page.Reset is set.
+// log's oldest entries if c is the zero Cursor. If c's file is no longer part
+// of the log, reading starts from the oldest entry, and if it has been
+// rewritten in place, e.g. truncated by copytruncate rotation, from the start
+// of that file; in either case Page.Reset is set. See Cursor.
 func (r *Reader[T]) After(ctx context.Context, c Cursor, limit int) (Page[T], error) {
 	if limit <= 0 {
 		return Page[T]{Next: c}, nil
@@ -85,11 +87,11 @@ func (r *Reader[T]) After(ctx context.Context, c Cursor, limit int) (Page[T], er
 	if c.IsZero() {
 		return r.forward(ctx, s, len(s)-1, 0, limit, false)
 	}
-	idx := s.index(c)
+	idx, rewritten := s.find(c)
 	switch {
 	case idx < 0:
 		return r.forward(ctx, s, len(s)-1, 0, limit, true)
-	case c.Offset > s[idx].size:
+	case rewritten:
 		return r.forward(ctx, s, idx, 0, limit, true)
 	}
 	return r.forward(ctx, s, idx, c.Offset, limit, false)

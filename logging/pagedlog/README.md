@@ -19,13 +19,14 @@ depends on the size of the page, not on the size of the log, and lines that
 are longer than a configurable limit are skipped rather than accumulated.
 
 A position in a log is a Cursor: a byte offset in a file, which is
-identified by its file system identity (its inode on Unix systems) together
-with a fingerprint of the start of the file, rather than by its name.
-A cursor therefore remains valid when a log is rotated and its file renamed,
-and detects when the file system reuses the identity of a deleted file for a
-new one. Once rotation deletes the file, reading backwards from the cursor
-returns nothing, and reading forwards starts from the oldest entry that
-remains, with Page.Reset set.
+identified by its identity in the file system rather than by its name,
+so that a cursor remains valid when a log is rotated and its file renamed.
+Once rotation deletes the file, reading backwards from the cursor returns
+nothing, and reading forwards starts from the oldest entry that remains,
+with Page.Reset set. If the file is instead rewritten in place, e.g.
+truncated by copytruncate rotation, reading forwards starts from the
+start of the file, again with Page.Reset set. See Cursor for how files are
+identified and the limits of doing so.
 
 The last line of a log's newest file is ignored until it is terminated by a
 newline, since it may still be being written. Lines in older files need not
@@ -83,7 +84,7 @@ StringDecoder is a Decoder that returns each line as a string.
 ### Type Cursor
 ```go
 type Cursor struct {
-	// File is the file system identity of the file.
+	// File is the inode, or file index on Windows, of the file.
 	File uint64
 	// Offset is the byte offset in the file.
 	Offset int64
@@ -93,6 +94,23 @@ type Cursor struct {
 Cursor is a position in a log: a byte offset in one of its files, which is
 at the start of a line or at the end of the file. The zero Cursor refers to
 no position.
+
+A file is identified by its device, its inode (file index on Windows) and,
+where the system and file system record one, its birth (creation) time. File
+systems reuse the inodes of deleted files, and the birth time distinguishes
+the new file from the old in all but rare cases, such as a file created
+within the same tick of a coarse file system clock as the deleted one. A
+fingerprint of the file's first line detects a file that has been rewritten
+in place, and also a reused inode where the birth time is not available,
+unless the new file starts with the same line.
+
+Only cursors returned by a Reader carry the device, birth time and
+fingerprint; a Cursor created from File and Offset alone matches any file
+with that inode. Cursors are therefore meant to be held for short periods
+by the process reading the log, not stored or sent to other processes.
+Cursors are comparable, but a cursor returned before a file's first line was
+complete has no fingerprint and so differs from one for the same position
+returned later.
 
 ### Methods
 
@@ -212,16 +230,18 @@ exist are treated as empty.
 func (r *Reader[T]) After(ctx context.Context, c Cursor, limit int) (Page[T], error)
 ```
 After returns up to limit of the entries after c, oldest first, or of the
-log's oldest entries if c is the zero Cursor. If c's file no longer exists,
-reading starts from the oldest entry, and if it has been truncated to before
-c, from the start of the file; in either case Page.Reset is set.
+log's oldest entries if c is the zero Cursor. If c's file is no longer
+part of the log, reading starts from the oldest entry, and if it has been
+rewritten in place, e.g. truncated by copytruncate rotation, from the start
+of that file; in either case Page.Reset is set. See Cursor.
 
 
 ```go
 func (r *Reader[T]) Before(ctx context.Context, c Cursor, limit int) (Page[T], error)
 ```
 Before returns up to limit of the entries before c, newest first. The page
-is empty if c's file no longer exists.
+is empty if c's file is no longer part of the log or has been rewritten in
+place, see Cursor.
 
 
 ```go

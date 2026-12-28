@@ -11,6 +11,6 @@ import (
 	"os"
 )
 
-func identify(*os.File) (uint64, int64, error) {
-	return 0, 0, errors.ErrUnsupported
+func identify(*os.File) (fileID, int64, error) {
+	return fileID{}, 0, errors.ErrUnsupported
 }

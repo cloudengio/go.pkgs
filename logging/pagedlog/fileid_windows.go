@@ -11,13 +11,20 @@ import (
 	"syscall"
 )
 
-// identify returns the file system identity (file index) and size of f.
-func identify(f *os.File) (uint64, int64, error) {
+// identify returns the identity of f, its volume serial number, file index
+// and creation time, and its size. NTFS may give a new file the creation
+// time of a recently deleted or renamed file of the same name (file system
+// tunneling), but its file index includes a sequence number that differs.
+func identify(f *os.File) (fileID, int64, error) {
 	var d syscall.ByHandleFileInformation
 	if err := syscall.GetFileInformationByHandle(syscall.Handle(f.Fd()), &d); err != nil {
-		return 0, 0, &os.PathError{Op: "GetFileInformationByHandle", Path: f.Name(), Err: err}
+		return fileID{}, 0, &os.PathError{Op: "GetFileInformationByHandle", Path: f.Name(), Err: err}
 	}
-	id := uint64(d.FileIndexHigh)<<32 | uint64(d.FileIndexLow)
+	id := fileID{
+		dev:   uint64(d.VolumeSerialNumber),
+		ino:   uint64(d.FileIndexHigh)<<32 | uint64(d.FileIndexLow),
+		btime: d.CreationTime.Nanoseconds(),
+	}
 	size := int64(d.FileSizeHigh)<<32 | int64(d.FileSizeLow)
 	return id, size, nil
 }
