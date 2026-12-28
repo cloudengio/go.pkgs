@@ -48,6 +48,15 @@ is <= 0, it defaults to DefaultFIFOSize.
 ### Methods
 
 ```go
+func (b *FIFO[T]) Dropped() uint64
+```
+Dropped returns the number of items that have been dropped, oldest first,
+to make room for newer ones because the buffer was full. Items removed by a
+periodic scan, see WithPeriodicScan, are not counted. It is safe to call at
+any time, from any goroutine.
+
+
+```go
 func (b *FIFO[T]) In() chan<- T
 ```
 
@@ -222,6 +231,16 @@ been closed, so a consumer selecting on both arms still sees all of them.
 When the context is cancelled instead, any buffered items are discarded and
 Done is the only indication that the subscription has ended, since C is left
 open.
+
+
+```go
+func (s *Subscriber[T]) Dropped() uint64
+```
+Dropped returns the number of items that have been dropped for this
+subscriber, oldest first, because its buffer was full when they were
+published. A consumer that must not miss items, or that maintains state from
+them, can compare it with an earlier value to detect a loss and recover,
+e.g. by resynchronizing from the source of the items.
 
 
 

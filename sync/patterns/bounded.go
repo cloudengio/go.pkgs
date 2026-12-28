@@ -8,6 +8,7 @@ package patterns
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 
 	"cloudeng.io/sync/ctxsync"
@@ -30,6 +31,8 @@ type FIFO[T any] struct {
 	head   int // index of the oldest item
 	tail   int // index where the next item will be written
 	count  int // number of items currently buffered
+
+	dropped atomic.Uint64 // items dropped to make room for newer ones
 
 	// Periodic-scan configuration; set at construction and read only by the
 	// run goroutine, so it needs no synchronization.
@@ -184,6 +187,7 @@ func (b *FIFO[T]) runBuffered(ctx context.Context, scanCh <-chan time.Time) bool
 		}
 		if b.count == b.size {
 			b.pop() // drop oldest to make room
+			b.dropped.Add(1)
 		}
 		b.push(v)
 		return false
@@ -225,6 +229,14 @@ func (b *FIFO[T]) run(ctx context.Context) {
 			return
 		}
 	}
+}
+
+// Dropped returns the number of items that have been dropped, oldest first,
+// to make room for newer ones because the buffer was full. Items removed by
+// a periodic scan, see WithPeriodicScan, are not counted. It is safe to call
+// at any time, from any goroutine.
+func (b *FIFO[T]) Dropped() uint64 {
+	return b.dropped.Load()
 }
 
 func (b *FIFO[T]) In() chan<- T {

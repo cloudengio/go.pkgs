@@ -77,6 +77,9 @@ func TestBoundedFIFODropOldest(t *testing.T) {
 	if !slices.Equal(got, []int{2, 3, 4}) {
 		t.Errorf("got %v, want [2 3 4]", got)
 	}
+	if got := f.Dropped(); got != 2 {
+		t.Errorf("Dropped: got %v, want 2", got)
+	}
 }
 
 // TestBoundedFIFOSizeOne verifies a buffer of size one: every new item evicts
@@ -470,5 +473,8 @@ func TestBoundedFIFOPeriodicScan(t *testing.T) {
 	}
 	if want := []int{0, 2, 4, 6, 8}; !slices.Equal(got, want) {
 		t.Errorf("survivors: got %v, want %v", got, want)
+	}
+	if got := f.Dropped(); got != 0 {
+		t.Errorf("Dropped: items removed by a scan are not drops, got %v", got)
 	}
 }
