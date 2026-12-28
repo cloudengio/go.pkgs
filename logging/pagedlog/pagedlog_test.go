@@ -18,7 +18,7 @@ import (
 	"sync"
 	"testing"
 
-	"cloudeng.io/encoding/json/pagedlog"
+	"cloudeng.io/logging/pagedlog"
 )
 
 type rec struct {
@@ -63,7 +63,7 @@ func (l *testLog) files() []string {
 }
 
 func (l *testLog) reader(opts ...pagedlog.Option) *pagedlog.Reader[rec] {
-	return pagedlog.NewReader[rec](nil, l.files(), opts...)
+	return pagedlog.NewReader[rec](pagedlog.JSONDecoder[rec](), l.files(), opts...)
 }
 
 func (l *testLog) append(rs ...rec) error {
@@ -200,7 +200,7 @@ func TestPagingSingleFile(t *testing.T) {
 	l.add(t, records(100)...)
 	name := l.name
 	for _, chunk := range []int{64, 100, 4096} {
-		r := pagedlog.NewReader[rec](nil, []string{name}, pagedlog.WithChunkSize(chunk))
+		r := pagedlog.NewReader[rec](pagedlog.JSONDecoder[rec](), []string{name}, pagedlog.WithChunkSize(chunk))
 		for _, limit := range []int{1, 7, 100, 1000} {
 			if got, want := readAllBackward(t, r, limit), seq(99, 0); !slices.Equal(got, want) {
 				t.Errorf("chunk %d, limit %d: backward got %v", chunk, limit, got)
@@ -348,7 +348,7 @@ func TestPartialLastLine(t *testing.T) {
 	backup := name + ".1"
 	writeLines(t, backup, `{"n":0}`+"\n", `{"n":1}`) // older file: unterminated last line is complete
 	writeLines(t, name, `{"n":2}`+"\n", `{"n":3}`+"\n", `{"n":4`)
-	r := pagedlog.NewReader[rec](nil, []string{name, backup}, pagedlog.WithChunkSize(64))
+	r := pagedlog.NewReader[rec](pagedlog.JSONDecoder[rec](), []string{name, backup}, pagedlog.WithChunkSize(64))
 
 	if got := readAllBackward(t, r, 2); !slices.Equal(got, []int{3, 2, 1, 0}) {
 		t.Errorf("backward: got %v", got)
@@ -440,7 +440,7 @@ func TestSkippedLines(t *testing.T) {
 func TestTruncation(t *testing.T) {
 	name := filepath.Join(t.TempDir(), "log.jsonl")
 	writeLines(t, name, `{"n":0}`+"\n", `{"n":1}`+"\n", `{"n":2}`+"\n")
-	r := pagedlog.NewReader[rec](nil, []string{name})
+	r := pagedlog.NewReader[rec](pagedlog.JSONDecoder[rec](), []string{name})
 	_, next := readAllForward(t, r, pagedlog.Cursor{}, 10)
 
 	// Truncate in place, keeping the file's identity.
@@ -472,7 +472,7 @@ func TestEmptyAndMissing(t *testing.T) {
 	empty := filepath.Join(dir, "empty.jsonl")
 	writeLines(t, empty)
 	for _, files := range [][]string{nil, {missing}, {empty}, {missing, empty}} {
-		r := pagedlog.NewReader[rec](nil, files)
+		r := pagedlog.NewReader[rec](pagedlog.JSONDecoder[rec](), files)
 		page, err := r.Latest(t.Context(), 10)
 		if err != nil || len(page.Entries) != 0 || page.HasMore {
 			t.Errorf("%v: Latest: %+v, %v", files, page, err)
@@ -485,7 +485,7 @@ func TestEmptyAndMissing(t *testing.T) {
 			t.Errorf("%v: Head: %v", files, err)
 		}
 	}
-	r := pagedlog.NewReader[rec](nil, []string{empty})
+	r := pagedlog.NewReader[rec](pagedlog.JSONDecoder[rec](), []string{empty})
 	if page, _ := r.Latest(t.Context(), 0); len(page.Entries) != 0 {
 		t.Errorf("limit 0 returned entries")
 	}
@@ -565,7 +565,7 @@ func ExampleReader() {
 	defer os.RemoveAll(dir)
 	name := filepath.Join(dir, "log.jsonl")
 	_ = os.WriteFile(name, []byte("{\"n\":0}\n{\"n\":1}\n{\"n\":2}\n{\"n\":3}\n{\"n\":4}\n"), 0o600)
-	r := pagedlog.NewReader[rec](nil, []string{name})
+	r := pagedlog.NewReader[rec](pagedlog.JSONDecoder[rec](), []string{name})
 	ctx := context.Background()
 	page, _ := r.Latest(ctx, 2)
 	for page.HasMore {
@@ -577,4 +577,34 @@ func ExampleReader() {
 	// [4 3]
 	// [2 1]
 	// [0]
+}
+
+func TestTextLog(t *testing.T) {
+	name := filepath.Join(t.TempDir(), "app.log")
+	writeLines(t, name, "first\r\n", "\n", "  indented\n", "last\n")
+	for _, chunk := range []int{64, 4096} {
+		r := pagedlog.NewReader(pagedlog.StringDecoder, []string{name}, pagedlog.WithChunkSize(chunk))
+		page, err := r.After(t.Context(), pagedlog.Cursor{}, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, e := range page.Entries {
+			got = append(got, e.Value)
+		}
+		// Carriage returns are removed, empty lines are skipped, and other
+		// white space is left to the decoder.
+		if want := []string{"first", "  indented", "last"}; !slices.Equal(got, want) || page.Skipped != 0 {
+			t.Errorf("chunk %d: got %q, skipped %d", chunk, got, page.Skipped)
+		}
+	}
+}
+
+func TestNilDecoderPanics(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("expected a panic")
+		}
+	}()
+	pagedlog.NewReader[string](nil, nil)
 }

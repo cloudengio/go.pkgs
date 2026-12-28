@@ -2,12 +2,14 @@
 // Use of this source code is governed by the Apache-2.0
 // license that can be found in the LICENSE file.
 
-// Package pagedlog provides paged access to JSON Lines (JSONL) logs that may
-// be too large to load into memory. It reads logs written by other programs,
-// including logs that are being appended to and rotated as they are read.
+// Package pagedlog provides paged access to newline separated logs, such as
+// JSON Lines, logfmt or plain text, that may be too large to load into memory.
+// It reads logs written by other programs, including logs that are being
+// appended to and rotated as they are read. Each line is one entry, which is
+// decoded by a Decoder, so any encoding with one entry per line is supported.
 //
 // A log is an ordered set of files, newest first, such as a file and its
-// rotated backups (log.jsonl, log.jsonl.1, ...). A Reader returns pages of
+// rotated backups (app.log, app.log.1, ...). A Reader returns pages of
 // entries, decoded from the log's lines, either backwards from the newest
 // entry (Latest, Before) or forwards from the oldest or from a given position
 // (After). Files are read in fixed size chunks, so the cost of reading a page
@@ -21,12 +23,19 @@
 // the cursor returns nothing, and reading forwards starts from the oldest
 // entry that remains, with Page.Reset set.
 //
+// Cursors are meant to be held for short periods by the process that reads the
+// log, not stored or sent to other processes. File systems may reuse the
+// identity of a deleted file for a new one, in which case a cursor into the
+// deleted file is taken to refer to the new file and reads from an arbitrary
+// offset in it.
+//
 // The last line of a log's newest file is ignored until it is terminated by
 // a newline, since it may still be being written. Lines in older files need
 // not be terminated.
 package pagedlog
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 )
@@ -36,9 +45,9 @@ import (
 // no position.
 type Cursor struct {
 	// File is the file system identity of the file.
-	File uint64 `json:"file"`
+	File uint64
 	// Offset is the byte offset in the file.
-	Offset int64 `json:"offset"`
+	Offset int64
 }
 
 // IsZero reports whether c is the zero Cursor.
@@ -77,19 +86,29 @@ type Page[T any] struct {
 // Page.Skipped, e.g. to select only lines of interest.
 var ErrSkip = errors.New("pagedlog: skip line")
 
-// Decoder decodes a line of a log, which has no leading or trailing white
-// space and is never empty. The line must not be retained since its storage
-// is reused. A Decoder returns ErrSkip to skip a line; any other error skips
-// it and counts it in Page.Skipped.
+// Decoder decodes a line of a log, which does not include its terminating
+// newline, or a carriage return before it, and is never empty. White space is
+// otherwise left as is. The line must not be retained since its storage is
+// reused. A Decoder returns ErrSkip to skip a line; any other error skips it
+// and counts it in Page.Skipped.
 type Decoder[T any] func(line []byte) (T, error)
 
-// JSONDecoder returns a Decoder that uses json.Unmarshal.
+// JSONDecoder returns a Decoder that uses json.Unmarshal. Lines that consist
+// only of white space are skipped.
 func JSONDecoder[T any]() Decoder[T] {
 	return func(line []byte) (T, error) {
 		var v T
+		if len(bytes.TrimSpace(line)) == 0 {
+			return v, ErrSkip
+		}
 		err := json.Unmarshal(line, &v)
 		return v, err
 	}
+}
+
+// StringDecoder is a Decoder that returns each line as a string.
+func StringDecoder(line []byte) (string, error) {
+	return string(line), nil
 }
 
 const (

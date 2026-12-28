@@ -20,11 +20,11 @@ type Reader[T any] struct {
 }
 
 // NewReader returns a Reader for the log made up of files, newest first,
-// which decodes lines with decode, or JSONDecoder if decode is nil. Files
-// that do not exist are treated as empty.
+// which decodes lines with decode, which must not be nil. Files that do not
+// exist are treated as empty.
 func NewReader[T any](decode Decoder[T], files []string, opts ...Option) *Reader[T] {
 	if decode == nil {
-		decode = JSONDecoder[T]()
+		panic("pagedlog: nil Decoder")
 	}
 	return &Reader[T]{
 		files:  slices.Clone(files),

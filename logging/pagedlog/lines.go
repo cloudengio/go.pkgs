@@ -101,7 +101,7 @@ func (p *pager[T]) emit(part []byte, backward bool, start, end int64) {
 		p.page.Skipped++
 		return
 	}
-	line = bytes.TrimSpace(line)
+	line = bytes.TrimSuffix(line, []byte{'\r'})
 	if len(line) == 0 {
 		return
 	}

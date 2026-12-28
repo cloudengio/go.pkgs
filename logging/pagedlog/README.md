@@ -1,15 +1,17 @@
-# Package [cloudeng.io/encoding/json/pagedlog](https://pkg.go.dev/cloudeng.io/encoding/json/pagedlog?tab=doc)
+# Package [cloudeng.io/logging/pagedlog](https://pkg.go.dev/cloudeng.io/logging/pagedlog?tab=doc)
 
 ```go
-import cloudeng.io/encoding/json/pagedlog
+import cloudeng.io/logging/pagedlog
 ```
 
-Package pagedlog provides paged access to JSON Lines (JSONL) logs that may
-be too large to load into memory. It reads logs written by other programs,
-including logs that are being appended to and rotated as they are read.
+Package pagedlog provides paged access to newline separated logs, such as
+JSON Lines, logfmt or plain text, that may be too large to load into memory.
+It reads logs written by other programs, including logs that are being
+appended to and rotated as they are read. Each line is one entry, which is
+decoded by a Decoder, so any encoding with one entry per line is supported.
 
 A log is an ordered set of files, newest first, such as a file and its
-rotated backups (log.jsonl, log.jsonl.1, ...). A Reader returns pages of
+rotated backups (app.log, app.log.1, ...). A Reader returns pages of
 entries, decoded from the log's lines, either backwards from the newest
 entry (Latest, Before) or forwards from the oldest or from a given position
 (After). Files are read in fixed size chunks, so the cost of reading a page
@@ -22,6 +24,12 @@ than by its name. A cursor therefore remains valid when a log is rotated and
 its file renamed. Once rotation deletes the file, reading backwards from the
 cursor returns nothing, and reading forwards starts from the oldest entry
 that remains, with Page.Reset set.
+
+Cursors are meant to be held for short periods by the process that reads
+the log, not stored or sent to other processes. File systems may reuse the
+identity of a deleted file for a new one, in which case a cursor into the
+deleted file is taken to refer to the new file and reads from an arbitrary
+offset in it.
 
 The last line of a log's newest file is ignored until it is terminated by a
 newline, since it may still be being written. Lines in older files need not
@@ -52,14 +60,37 @@ Page.Skipped, e.g. to select only lines of interest.
 
 
 
+## Functions
+### Func SlogTextDecoder
+```go
+func SlogTextDecoder(line []byte) (slog.Record, error)
+```
+SlogTextDecoder is a Decoder for lines written by slog.TextHandler, such as
+
+    time=2026-01-02T03:04:05.000Z level=INFO msg="hello world" id=7 g.k=v
+
+The time, level and msg keys set the corresponding fields of the returned
+record, which are left as their zero values if absent. All other keys,
+including those of groups, whose names are joined with dots, are returned as
+string attributes in the order they appear, since the text format does not
+record their types. A line that is not in this format is an error.
+
+### Func StringDecoder
+```go
+func StringDecoder(line []byte) (string, error)
+```
+StringDecoder is a Decoder that returns each line as a string.
+
+
+
 ## Types
 ### Type Cursor
 ```go
 type Cursor struct {
 	// File is the file system identity of the file.
-	File uint64 `json:"file"`
+	File uint64
 	// Offset is the byte offset in the file.
-	Offset int64 `json:"offset"`
+	Offset int64
 }
 ```
 Cursor is a position in a log: a byte offset in one of its files, which is
@@ -80,8 +111,9 @@ IsZero reports whether c is the zero Cursor.
 ```go
 type Decoder[T any] func(line []byte) (T, error)
 ```
-Decoder decodes a line of a log, which has no leading or trailing white
-space and is never empty. The line must not be retained since its storage is
+Decoder decodes a line of a log, which does not include its terminating
+newline, or a carriage return before it, and is never empty. White space
+is otherwise left as is. The line must not be retained since its storage is
 reused. A Decoder returns ErrSkip to skip a line; any other error skips it
 and counts it in Page.Skipped.
 
@@ -90,7 +122,8 @@ and counts it in Page.Skipped.
 ```go
 func JSONDecoder[T any]() Decoder[T]
 ```
-JSONDecoder returns a Decoder that uses json.Unmarshal.
+JSONDecoder returns a Decoder that uses json.Unmarshal. Lines that consist
+only of white space are skipped.
 
 
 
@@ -171,8 +204,8 @@ log's files as they are when it starts.
 func NewReader[T any](decode Decoder[T], files []string, opts ...Option) *Reader[T]
 ```
 NewReader returns a Reader for the log made up of files, newest first,
-which decodes lines with decode, or JSONDecoder if decode is nil. Files that
-do not exist are treated as empty.
+which decodes lines with decode, which must not be nil. Files that do not
+exist are treated as empty.
 
 
 
@@ -219,7 +252,7 @@ Latest returns up to limit of the log's newest entries, newest first.
 
 
 ## Examples
-### [ExampleReader](https://pkg.go.dev/cloudeng.io/encoding/json/pagedlog?tab=doc#example-Reader)
+### [ExampleReader](https://pkg.go.dev/cloudeng.io/logging/pagedlog?tab=doc#example-Reader)
 
 
 

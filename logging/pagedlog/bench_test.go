@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"cloudeng.io/encoding/json/pagedlog"
+	"cloudeng.io/logging/pagedlog"
 )
 
 // BenchmarkLongLine measures reading past a line much longer than a chunk,
@@ -23,7 +23,7 @@ func BenchmarkLongLine(b *testing.B) {
 		if err := os.WriteFile(name, []byte(data), 0o600); err != nil {
 			b.Fatal(err)
 		}
-		r := pagedlog.NewReader[rec](nil, []string{name})
+		r := pagedlog.NewReader[rec](pagedlog.JSONDecoder[rec](), []string{name})
 		b.Run(fmt.Sprintf("%dMiB", mb), func(b *testing.B) {
 			b.SetBytes(int64(len(data)))
 			for b.Loop() {
