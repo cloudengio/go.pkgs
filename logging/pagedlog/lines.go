@@ -72,7 +72,7 @@ type pager[T any] struct {
 	decode  Decoder[T]
 	page    Page[T]
 	limit   int
-	file    uint64
+	file    file
 	acc     lineAcc
 	buf     []byte
 	scratch []byte
@@ -114,7 +114,7 @@ func (p *pager[T]) emit(part []byte, backward bool, start, end int64) {
 	}
 	p.page.Entries = append(p.page.Entries, Entry[T]{
 		Value: v,
-		Start: Cursor{File: p.file, Offset: start},
-		End:   Cursor{File: p.file, Offset: end},
+		Start: p.file.cursor(start),
+		End:   p.file.cursor(end),
 	})
 }

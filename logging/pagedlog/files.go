@@ -5,18 +5,54 @@
 package pagedlog
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"io/fs"
 	"os"
 )
 
-// file is an open file of a log, with its identity and size when opened.
+const sigPrefixLimit = 256
+
+// file is an open file of a log, with its identity, start-of-file fingerprint,
+// and size when opened.
 type file struct {
 	f    *os.File
 	id   uint64
+	sig  uint64
 	size int64
+}
+
+func (f file) cursor(offset int64) Cursor {
+	return Cursor{File: f.id, Offset: offset, sig: f.sig}
+}
+
+// fileSig returns a non-zero FNV-1a fingerprint of the first complete line
+// (up to sigPrefixLimit bytes) of f, or 0 if the file does not yet have a
+// complete line or sigPrefixLimit bytes. Because logs are append-only, this
+// fingerprint is stable across appends and rotations, and changes if a deleted
+// file's inode is reused for a new file.
+func fileSig(f *os.File, size int64) (uint64, error) {
+	if size == 0 {
+		return 0, nil
+	}
+	var buf [sigPrefixLimit]byte
+	want := min(size, int64(len(buf)))
+	n, err := f.ReadAt(buf[:want], 0)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return 0, err
+	}
+	b := buf[:n]
+	if i := bytes.IndexByte(b, '\n'); i >= 0 {
+		b = b[:i+1]
+	} else if n < len(buf) {
+		return 0, nil
+	}
+	h := fnv.New64a()
+	_, _ = h.Write(b)
+	return h.Sum64() | 1, nil
 }
 
 // readAt fills buf from off, which must lie within the size recorded when
@@ -54,11 +90,17 @@ func openSnapshot(names []string) (snapshot, error) {
 			s.close()
 			return nil, err
 		}
-		if s.index(id) >= 0 {
+		if s.indexID(id) >= 0 {
 			_ = f.Close()
 			continue
 		}
-		s = append(s, file{f: f, id: id, size: size})
+		sig, err := fileSig(f, size)
+		if err != nil {
+			_ = f.Close()
+			s.close()
+			return nil, err
+		}
+		s = append(s, file{f: f, id: id, sig: sig, size: size})
 	}
 	return s, nil
 }
@@ -69,8 +111,7 @@ func (s snapshot) close() {
 	}
 }
 
-// index returns the index of the file with identity id, or -1.
-func (s snapshot) index(id uint64) int {
+func (s snapshot) indexID(id uint64) int {
 	for i, f := range s {
 		if f.id == id {
 			return i
@@ -79,9 +120,23 @@ func (s snapshot) index(id uint64) int {
 	return -1
 }
 
+// index returns the index of the file matching c, or -1.
+func (s snapshot) index(c Cursor) int {
+	for i, f := range s {
+		if f.id != c.File {
+			continue
+		}
+		if c.sig != 0 && f.sig != c.sig {
+			continue
+		}
+		return i
+	}
+	return -1
+}
+
 // dataBefore reports whether the log has any data before c.
 func (s snapshot) dataBefore(c Cursor) bool {
-	idx := s.index(c.File)
+	idx := s.index(c)
 	if idx < 0 {
 		return false
 	}
@@ -98,7 +153,7 @@ func (s snapshot) dataBefore(c Cursor) bool {
 
 // dataAfter reports whether the log has any data after c.
 func (s snapshot) dataAfter(c Cursor) bool {
-	idx := s.index(c.File)
+	idx := s.index(c)
 	if idx < 0 {
 		idx = len(s)
 	} else if s[idx].size > c.Offset {

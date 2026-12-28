@@ -62,7 +62,7 @@ func (r *Reader[T]) Before(ctx context.Context, c Cursor, limit int) (Page[T], e
 		return Page[T]{}, err
 	}
 	defer s.close()
-	idx := s.index(c.File)
+	idx := s.index(c)
 	if idx < 0 {
 		return Page[T]{}, nil
 	}
@@ -85,7 +85,7 @@ func (r *Reader[T]) After(ctx context.Context, c Cursor, limit int) (Page[T], er
 	if c.IsZero() {
 		return r.forward(ctx, s, len(s)-1, 0, limit, false)
 	}
-	idx := s.index(c.File)
+	idx := s.index(c)
 	switch {
 	case idx < 0:
 		return r.forward(ctx, s, len(s)-1, 0, limit, true)
@@ -119,11 +119,11 @@ func (r *Reader[T]) Head(ctx context.Context) (Cursor, error) {
 			return Cursor{}, err
 		}
 		if i := bytes.LastIndexByte(chunk, '\n'); i >= 0 {
-			return Cursor{File: f.id, Offset: cs + int64(i) + 1}, nil
+			return f.cursor(cs + int64(i) + 1), nil
 		}
 		pos = cs
 	}
-	return Cursor{File: f.id}, nil
+	return f.cursor(0), nil
 }
 
 // backward reads up to limit entries, newest first, from the files of s
@@ -142,11 +142,11 @@ func (r *Reader[T]) backward(ctx context.Context, s snapshot, idx int, end int64
 			return Page[T]{}, err
 		}
 		if p.full() {
-			next := Cursor{File: f.id, Offset: start}
+			next := f.cursor(start)
 			if start == 0 {
 				next = Cursor{}
 				if idx+1 < len(s) {
-					next = Cursor{File: s[idx+1].id, Offset: s[idx+1].size}
+					next = s[idx+1].cursor(s[idx+1].size)
 				}
 			}
 			if s.dataBefore(next) {
@@ -164,7 +164,7 @@ func (r *Reader[T]) backward(ctx context.Context, s snapshot, idx int, end int64
 // the oldest line read. If partial is set, the bytes after the last newline
 // before end are an incomplete line, which is ignored.
 func (p *pager[T]) backwardFile(ctx context.Context, f file, end int64, partial bool) (int64, error) {
-	p.file = f.id
+	p.file = f
 	p.acc.reset()
 	lineEnd := end
 	for pos := end; pos > 0; {
@@ -217,7 +217,7 @@ func (r *Reader[T]) forward(ctx context.Context, s snapshot, idx int, start int6
 		if err != nil {
 			return Page[T]{}, err
 		}
-		p.page.Next = Cursor{File: f.id, Offset: consumed}
+		p.page.Next = f.cursor(consumed)
 		if p.full() || consumed < f.size {
 			break
 		}
@@ -232,7 +232,7 @@ func (r *Reader[T]) forward(ctx context.Context, s snapshot, idx int, start int6
 // the newest line read. If newest is set, f is the log's newest file, whose
 // last line is ignored unless it is complete.
 func (p *pager[T]) forwardFile(ctx context.Context, f file, start int64, newest bool) (int64, error) {
-	p.file = f.id
+	p.file = f
 	p.acc.reset()
 	lineStart := start
 	for pos := start; pos < f.size; {

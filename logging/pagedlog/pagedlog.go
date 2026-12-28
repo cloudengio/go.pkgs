@@ -17,17 +17,13 @@
 // are longer than a configurable limit are skipped rather than accumulated.
 //
 // A position in a log is a Cursor: a byte offset in a file, which is
-// identified by its file system identity (its inode on Unix systems), rather
-// than by its name. A cursor therefore remains valid when a log is rotated and
-// its file renamed. Once rotation deletes the file, reading backwards from
-// the cursor returns nothing, and reading forwards starts from the oldest
-// entry that remains, with Page.Reset set.
-//
-// Cursors are meant to be held for short periods by the process that reads the
-// log, not stored or sent to other processes. File systems may reuse the
-// identity of a deleted file for a new one, in which case a cursor into the
-// deleted file is taken to refer to the new file and reads from an arbitrary
-// offset in it.
+// identified by its file system identity (its inode on Unix systems) together
+// with a fingerprint of the start of the file, rather than by its name. A
+// cursor therefore remains valid when a log is rotated and its file renamed,
+// and detects when the file system reuses the identity of a deleted file for
+// a new one. Once rotation deletes the file, reading backwards from the cursor
+// returns nothing, and reading forwards starts from the oldest entry that
+// remains, with Page.Reset set.
 //
 // The last line of a log's newest file is ignored until it is terminated by
 // a newline, since it may still be being written. Lines in older files need
@@ -48,6 +44,7 @@ type Cursor struct {
 	File uint64
 	// Offset is the byte offset in the file.
 	Offset int64
+	sig    uint64
 }
 
 // IsZero reports whether c is the zero Cursor.
