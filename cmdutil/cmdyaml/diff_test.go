@@ -135,6 +135,25 @@ func TestDiffClearedOmitempty(t *testing.T) {
 	}
 }
 
+func TestDiffClearsMap(t *testing.T) {
+	type cfg struct {
+		M map[string]int `yaml:"m,omitempty"`
+		K string         `yaml:"k"`
+	}
+	base := cfg{M: map[string]int{"a": 1, "b": 2}, K: "k"}
+	out, err := cmdyaml.Diff(base, cfg{K: "k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := base
+	if err := cmdyaml.ParseConfigs(&got, out); err != nil {
+		t.Fatalf("applying %s: %v", out, err)
+	}
+	if len(got.M) != 0 || got.K != "k" {
+		t.Errorf("not cleared: %+v\n%s", got, out)
+	}
+}
+
 func TestDiffErrors(t *testing.T) {
 	if _, err := cmdyaml.Diff(42, diffConfig{}); err == nil || !strings.Contains(err.Error(), "mapping") {
 		t.Errorf("unexpected error: %v", err)

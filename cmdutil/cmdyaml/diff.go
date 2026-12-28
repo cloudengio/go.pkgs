@@ -22,12 +22,14 @@ import (
 // cleared, are emitted as the zero value of the field's Go type if base is a Go
 // value, since a null does not reset a non-pointer field and an empty string
 // is not a valid zero for types such as time.Duration. A cleared pointer is
-// emitted as null. If base is []byte or a *yaml.Node there is no Go type to
-// consult, and the zero value is inferred from the YAML: an empty string for a
-// string, so that clearing a field of a type that does not accept one is not
-// supported. Loading a diff cannot clear a map, whose entries are merged, nor
-// a struct whose zero value is null, such as Regexp; removing a map entry
-// sets it to its zero value.
+// emitted as null, as is a cleared map, since loading a null (but not an empty
+// mapping, which is merged) resets a map. If base is []byte or a *yaml.Node
+// there is no Go type to consult, and the zero value is inferred from the YAML:
+// an empty string for a string, so that clearing a field of a type that does
+// not accept one is not supported, and a cleared map is emitted as an empty
+// mapping that does not clear it. Loading a diff cannot clear a struct whose
+// zero value is null, such as Regexp, nor remove a single map entry, which is
+// set to its zero value.
 //
 // base and updated may be Go structs/maps, []byte, or *yaml.Node. If there
 // are no differences, Diff returns nil, nil.
@@ -93,6 +95,13 @@ func memberType(t reflect.Type, name string) reflect.Type {
 		}
 	}
 	return nil
+}
+
+func isMap(t reflect.Type) bool {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t.Kind() == reflect.Map
 }
 
 func emptyMappingNode() *yaml.Node {
@@ -251,6 +260,9 @@ func stripComments(n *yaml.Node) *yaml.Node {
 // otherwise a zero inferred from n.
 func zeroValue(n *yaml.Node, typ reflect.Type) *yaml.Node {
 	if typ != nil {
+		if isMap(typ) {
+			return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null", Value: "null"}
+		}
 		var z yaml.Node
 		if err := z.Encode(reflect.Zero(typ).Interface()); err == nil {
 			return &z

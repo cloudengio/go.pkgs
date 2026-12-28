@@ -5,14 +5,15 @@
 package cmdconfig
 
 import (
+	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
 
-	"cloudeng.io/cmdutil/cmdjson"
+	"cloudeng.io/cmdutil/cmdyaml"
 	"cloudeng.io/file/objstore"
+	"gopkg.in/yaml.v3"
 )
 
 // ErrNoOverrideStore is returned by Store.Update, Store.Reload, and
@@ -23,11 +24,11 @@ var ErrNoOverrideStore = errors.New("cmdconfig: no override store configured")
 type SaveMode int
 
 const (
-	// SaveDiff writes only the JSON fields that differ from the static base
-	// configuration (via cmdjson.Diff), so future changes to unrelated fields
+	// SaveDiff writes only the YAML fields that differ from the static base
+	// configuration (via cmdyaml.Diff), so future changes to unrelated fields
 	// in the static configuration files continue to take effect.
 	SaveDiff SaveMode = iota
-	// SaveFull writes the entire configuration struct as JSON.
+	// SaveFull writes the entire configuration struct as YAML.
 	SaveFull
 )
 
@@ -60,12 +61,12 @@ func WithStoreUpdateOptions(opts ...objstore.UpdateOption) StoreOption {
 }
 
 // Store manages a configuration of type T composed of static configuration
-// files (loaded via Spec.FS, local or remote) overlaid with dynamic JSON
+// files (loaded via Spec.FS, local or remote) overlaid with dynamic YAML/JSON
 // overrides persisted in an objstore.Store. It is safe for concurrent use.
 type Store[T any] struct {
 	loc         *Located
 	base        T
-	baseJSON    []byte
+	baseYAML    []byte
 	overrides   objstore.Store
 	overrideKey string
 	opts        storeOptions
@@ -76,7 +77,7 @@ type Store[T any] struct {
 }
 
 // Open locates and loads the static configuration files named by ff and spec
-// (using spec.FS, defaulting to local files), then applies any dynamic JSON
+// (using spec.FS, defaulting to local files), then applies any dynamic YAML
 // overrides stored at overrideKey in overrideStore.
 //
 // The stored overrides are validated, if T implements Validate() error, so an
@@ -110,7 +111,7 @@ func Open[T any](ctx context.Context, ff *FilesFlag, spec Spec, overrideStore ob
 }
 
 func newStore[T any](ctx context.Context, base T, loc *Located, overrideStore objstore.Store, overrideKey string, o storeOptions) (*Store[T], error) {
-	baseJSON, err := json.Marshal(base)
+	baseYAML, err := yaml.Marshal(base)
 	if err != nil {
 		return nil, fmt.Errorf("cmdconfig: marshal base config: %w", err)
 	}
@@ -118,7 +119,7 @@ func newStore[T any](ctx context.Context, base T, loc *Located, overrideStore ob
 	s := &Store[T]{
 		loc:         loc,
 		base:        base,
-		baseJSON:    baseJSON,
+		baseYAML:    baseYAML,
 		overrides:   overrideStore,
 		overrideKey: overrideKey,
 		opts:        o,
@@ -150,16 +151,19 @@ func (s *Store[T]) Located() *Located {
 // Update atomically reads the latest overrides from the override store,
 // applies them onto the static base configuration, invokes fn(&cfg), validates
 // cfg if T implements Validate() error, persists the resulting overrides (as a
-// sparse diff by default, or full JSON with WithSaveMode(SaveFull)), and
+// sparse diff by default, or full YAML with WithSaveMode(SaveFull)), and
 // updates the in-memory configuration on success. Concurrent calls are
 // serialized, and fn may be called more than once, if the update is retried
 // because another process changed the overrides, so it must have no effects
 // other than on its argument. It must not call back into the Store, other
 // than Get.
 //
-// T is cloned via encoding/json, so it must round-trip through it: fields
-// tagged json:"-", unexported fields, and types that can only be marshaled as
-// YAML are lost.
+// T is cloned via yaml.v3 and so must round-trip through it: fields tagged
+// yaml:"-" and unexported fields are lost. Overrides are read using yaml tags,
+// so overrides written when they used JSON tags may need to be Reset. The
+// persisted overrides are checked to reproduce the updated configuration, if
+// not, as when clearing a cmdyaml.Regexp, or an omitempty field with
+// SaveFull, Update returns an error.
 func (s *Store[T]) Update(ctx context.Context, fn func(*T) error) error {
 	if s.overrides == nil {
 		return ErrNoOverrideStore
@@ -173,7 +177,7 @@ func (s *Store[T]) Update(ctx context.Context, fn func(*T) error) error {
 			return objstore.UpdateNone, nil, err
 		}
 		if exists && len(cur) > 0 {
-			if err := s.applyJSON(&candidate, cur); err != nil {
+			if err := s.applyOverrides(&candidate, cur); err != nil {
 				return objstore.UpdateNone, nil, err
 			}
 		}
@@ -184,12 +188,7 @@ func (s *Store[T]) Update(ctx context.Context, fn func(*T) error) error {
 		if err := validate(&candidate); err != nil {
 			return objstore.UpdateNone, nil, err
 		}
-		var payload []byte
-		if s.opts.saveMode == SaveFull {
-			payload, err = json.MarshalIndent(candidate, "", "  ")
-		} else {
-			payload, err = cmdjson.Diff(s.baseJSON, candidate)
-		}
+		payload, err := s.payload(&candidate)
 		if err != nil {
 			return objstore.UpdateNone, nil, err
 		}
@@ -209,6 +208,48 @@ func (s *Store[T]) Update(ctx context.Context, fn func(*T) error) error {
 	s.active = committed
 	s.mu.Unlock()
 	return nil
+}
+
+// payload returns the overrides to persist for cfg: a sparse diff by default,
+// or the full configuration with SaveFull. Loading some changes does not
+// reproduce them, such as clearing a cmdyaml.Regexp, so the payload is checked
+// by loading it. If a diff fails the check the full configuration is tried,
+// and if that fails too an error is returned rather than persisting overrides
+// that silently differ from cfg.
+func (s *Store[T]) payload(cfg *T) ([]byte, error) {
+	want, err := yaml.Marshal(*cfg)
+	if err != nil {
+		return nil, err
+	}
+	if s.opts.saveMode != SaveFull {
+		// Pass s.base (not s.baseYAML) so cmdyaml.Diff has the Go reflect.Type
+		// needed to emit typed zero values and null for cleared maps.
+		diff, err := cmdyaml.Diff(s.base, *cfg)
+		if err != nil {
+			return nil, err
+		}
+		if len(diff) == 0 || s.reproduces(diff, want) {
+			return diff, nil
+		}
+	}
+	if !s.reproduces(want, want) {
+		return nil, fmt.Errorf("cmdconfig: configuration cannot be persisted as overrides: loading them would not reproduce it, eg. a cleared cmdyaml.Regexp or, with SaveFull, an omitempty field")
+	}
+	return want, nil
+}
+
+// reproduces returns true if loading payload as overrides yields want.
+func (s *Store[T]) reproduces(payload, want []byte) bool {
+	loaded, err := s.cloneBase()
+	if err != nil {
+		return false
+	}
+	if err := s.applyOverrides(&loaded, payload); err != nil {
+		return false
+	}
+	applyDefaults(&loaded)
+	got, err := yaml.Marshal(loaded)
+	return err == nil && bytes.Equal(got, want)
 }
 
 // Reload re-reads overrides from the override store and updates the in-memory
@@ -270,7 +311,7 @@ func (s *Store[T]) load(ctx context.Context) (T, error) {
 	if err != nil {
 		return active, err
 	}
-	if err := s.applyJSON(&active, data); err != nil {
+	if err := s.applyOverrides(&active, data); err != nil {
 		return active, fmt.Errorf("cmdconfig: parse overrides %q: %w", s.overrideKey, err)
 	}
 	applyDefaults(&active)
@@ -281,8 +322,7 @@ func (s *Store[T]) load(ctx context.Context) (T, error) {
 }
 
 // baseCopy returns the static configuration, which already has its defaults
-// applied, without the JSON round trip that cloneBase makes: that is not
-// faithful for every type, and is needed only to apply overrides. It shares
+// applied, without the YAML round trip that cloneBase makes. It shares
 // slices and maps with the base, which Get documents as read-only.
 func (s *Store[T]) baseCopy() T {
 	return s.base
@@ -290,17 +330,17 @@ func (s *Store[T]) baseCopy() T {
 
 func (s *Store[T]) cloneBase() (T, error) {
 	var out T
-	if err := json.Unmarshal(s.baseJSON, &out); err != nil {
+	if err := yaml.Unmarshal(s.baseYAML, &out); err != nil {
 		return out, fmt.Errorf("cmdconfig: clone base config: %w", err)
 	}
 	return out, nil
 }
 
-// applyJSON parses overrides without expanding variables: those are
+// applyOverrides parses overrides without expanding variables: those are
 // persisted values rather than hand written configuration, and may contain a $.
-func (s *Store[T]) applyJSON(dst *T, data []byte) error {
-	opts := append([]cmdjson.Option{cmdjson.WithStrictFields(true)}, s.opts.loadOpts.JSON...)
-	return cmdjson.NewParser(opts...).Parse(dst, data)
+func (s *Store[T]) applyOverrides(dst *T, data []byte) error {
+	opts := append([]cmdyaml.Option{cmdyaml.WithStrictFields(true)}, s.opts.loadOpts.YAML...)
+	return cmdyaml.NewParser(opts...).Parse(dst, data)
 }
 
 func validate[T any](cfg *T) error {

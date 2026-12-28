@@ -7,7 +7,6 @@ package cmdconfig_test
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -22,6 +21,7 @@ import (
 	"cloudeng.io/file"
 	"cloudeng.io/file/objstore"
 	"cloudeng.io/file/objstore/localstore"
+	"gopkg.in/yaml.v3"
 )
 
 type remoteTestFS struct {
@@ -173,11 +173,11 @@ func TestStoreSparseDiffAndLifecycle(t *testing.T) {
 		t.Fatalf("overrides.Get: %v", err)
 	}
 	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
+	if err := yaml.Unmarshal(raw, &m); err != nil {
 		t.Fatalf("Unmarshal: %v", err)
 	}
-	if len(m) != 1 || m["port"] != float64(9090) {
-		t.Fatalf("expected sparse diff {\"port\":9090}, got %s", raw)
+	if len(m) != 1 || m["port"] != 9090 {
+		t.Fatalf("expected sparse diff {port: 9090}, got %s", raw)
 	}
 
 	// Update static YAML's Service field; re-opening must pick up the new
