@@ -10,7 +10,7 @@ require (
 	cloudeng.io/os v0.0.0-20261213005701-54057fd3561a
 	cloudeng.io/path v0.0.10-0.20261211200254-402a023bdfa8
 	cloudeng.io/sync v0.0.14-0.20261211200254-402a023bdfa8
-	cloudeng.io/sys v0.0.0-20261213005701-54057fd3561a
+	cloudeng.io/sys v0.0.0-20261228224046-f52e6dac40a0
 	cloudeng.io/text v0.0.16-0.20261211200254-402a023bdfa8
 	cloudeng.io/windows v0.0.0-20261213010356-000921b92db1
 	golang.org/x/net v0.65.0

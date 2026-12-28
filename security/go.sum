@@ -2,8 +2,8 @@ cloudeng.io/debug v0.0.0-20260527194618-4cb6d4558850 h1:gUar3YNqSdi+uvszdB44uBuu
 cloudeng.io/debug v0.0.0-20260527194618-4cb6d4558850/go.mod h1:MECwal0eFhXI3wixLVjNGnXohW4qGQRg+J68yQWmi9k=
 cloudeng.io/path v0.0.10-0.20261211200254-402a023bdfa8 h1:K3dlTYhSKNvYlp8l8zSPEazq9YkQc6VALjT8hXQLhsg=
 cloudeng.io/path v0.0.10-0.20261211200254-402a023bdfa8/go.mod h1:zPmblfrwK4buUgdQqP9o/Slku1dylfOk+lGbgiN0xeE=
-cloudeng.io/sys v0.0.0-20261213005701-54057fd3561a h1:lkmj2exLTPnHfNWNmTDhW4Jo20Ox4ov1UGT2dnpHFmc=
-cloudeng.io/sys v0.0.0-20261213005701-54057fd3561a/go.mod h1:kAdUsj8Dg06eEDSXH4WWcQ0hfDtb9HtBsWCekgYZm24=
+cloudeng.io/sys v0.0.0-20261228224046-f52e6dac40a0 h1:+jkxmjLDmsvaGG7hW/sY4HnBcU7I9XUhg46nPWO/Qpg=
+cloudeng.io/sys v0.0.0-20261228224046-f52e6dac40a0/go.mod h1:YT4EyLjLMyO9MS45k1BklS2aTS7bMpMecTOGEJMGNtY=
 cloudeng.io/windows v0.0.0-20261213010356-000921b92db1 h1:0XSLc+f3zzTUH6YUOnFVyrvgUV9NaYX3XADo7sTKRwU=
 cloudeng.io/windows v0.0.0-20261213010356-000921b92db1/go.mod h1:k4MEv1dvcwcYwDge97XFZc51WIPG3NHyQhELs2EWMRM=
 golang.org/x/sync v0.25.0 h1:dJnifr0nMV8/SBnBvdo4eSGGnrc3O4FFx6IqvtLcmRs=
