@@ -266,7 +266,7 @@ type ConfigHook[T any] struct {
 	ValidateFields bool
 	// OverrideStore, if not nil, is called after the static configuration files
 	// are parsed to obtain the objstore.Store and key used to open a *Store[T]
-	// for dynamic JSON overrides. The opened *Store[T] is added to the context
+	// for dynamic YAML overrides. The opened *Store[T] is added to the context
 	// via cmdutil.ContextWithValue and its active configuration becomes the
 	// configuration passed to validation, the context, and Store.
 	OverrideStore func(ctx context.Context, cfg T, loc *Located) (objstore.Store, string, error)
@@ -612,7 +612,7 @@ overrides persisted in an objstore.Store. It is safe for concurrent use.
 func Open[T any](ctx context.Context, ff *FilesFlag, spec Spec, overrideStore objstore.Store, overrideKey string, opts ...StoreOption) (*Store[T], error)
 ```
 Open locates and loads the static configuration files named by ff and spec
-(using spec.FS, defaulting to local files), then applies any dynamic JSON
+(using spec.FS, defaulting to local files), then applies any dynamic YAML
 overrides stored at overrideKey in overrideStore.
 
 The stored overrides are validated, if T implements Validate() error,
@@ -667,6 +667,13 @@ serialized, and fn may be called more than once, if the update is retried
 because another process changed the overrides, so it must have no effects
 other than on its argument. It must not call back into the Store, other than
 Get.
+
+T is cloned via yaml.v3 and so must round-trip through it: fields tagged
+yaml:"-" and unexported fields are lost. Overrides are read using yaml tags,
+so overrides written when they used JSON tags may need to be Reset. The
+persisted overrides are checked to reproduce the updated configuration, if
+not, as when clearing a cmdyaml.Regexp, or an omitempty field with SaveFull,
+Update returns an error.
 
 
 

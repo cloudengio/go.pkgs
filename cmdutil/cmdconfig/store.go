@@ -5,6 +5,7 @@
 package cmdconfig
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -76,7 +77,7 @@ type Store[T any] struct {
 }
 
 // Open locates and loads the static configuration files named by ff and spec
-// (using spec.FS, defaulting to local files), then applies any dynamic JSON
+// (using spec.FS, defaulting to local files), then applies any dynamic YAML
 // overrides stored at overrideKey in overrideStore.
 //
 // The stored overrides are validated, if T implements Validate() error, so an
@@ -156,6 +157,13 @@ func (s *Store[T]) Located() *Located {
 // because another process changed the overrides, so it must have no effects
 // other than on its argument. It must not call back into the Store, other
 // than Get.
+//
+// T is cloned via yaml.v3 and so must round-trip through it: fields tagged
+// yaml:"-" and unexported fields are lost. Overrides are read using yaml tags,
+// so overrides written when they used JSON tags may need to be Reset. The
+// persisted overrides are checked to reproduce the updated configuration, if
+// not, as when clearing a cmdyaml.Regexp, or an omitempty field with
+// SaveFull, Update returns an error.
 func (s *Store[T]) Update(ctx context.Context, fn func(*T) error) error {
 	if s.overrides == nil {
 		return ErrNoOverrideStore
@@ -180,12 +188,7 @@ func (s *Store[T]) Update(ctx context.Context, fn func(*T) error) error {
 		if err := validate(&candidate); err != nil {
 			return objstore.UpdateNone, nil, err
 		}
-		var payload []byte
-		if s.opts.saveMode == SaveFull {
-			payload, err = yaml.Marshal(candidate)
-		} else {
-			payload, err = cmdyaml.Diff(s.baseYAML, candidate)
-		}
+		payload, err := s.payload(&candidate)
 		if err != nil {
 			return objstore.UpdateNone, nil, err
 		}
@@ -205,6 +208,48 @@ func (s *Store[T]) Update(ctx context.Context, fn func(*T) error) error {
 	s.active = committed
 	s.mu.Unlock()
 	return nil
+}
+
+// payload returns the overrides to persist for cfg: a sparse diff by default,
+// or the full configuration with SaveFull. Loading some changes does not
+// reproduce them, such as clearing a cmdyaml.Regexp, so the payload is checked
+// by loading it. If a diff fails the check the full configuration is tried,
+// and if that fails too an error is returned rather than persisting overrides
+// that silently differ from cfg.
+func (s *Store[T]) payload(cfg *T) ([]byte, error) {
+	want, err := yaml.Marshal(*cfg)
+	if err != nil {
+		return nil, err
+	}
+	if s.opts.saveMode != SaveFull {
+		// Pass s.base (not s.baseYAML) so cmdyaml.Diff has the Go reflect.Type
+		// needed to emit typed zero values and null for cleared maps.
+		diff, err := cmdyaml.Diff(s.base, *cfg)
+		if err != nil {
+			return nil, err
+		}
+		if len(diff) == 0 || s.reproduces(diff, want) {
+			return diff, nil
+		}
+	}
+	if !s.reproduces(want, want) {
+		return nil, fmt.Errorf("cmdconfig: configuration cannot be persisted as overrides: loading them would not reproduce it, eg. a cleared cmdyaml.Regexp or, with SaveFull, an omitempty field")
+	}
+	return want, nil
+}
+
+// reproduces returns true if loading payload as overrides yields want.
+func (s *Store[T]) reproduces(payload, want []byte) bool {
+	loaded, err := s.cloneBase()
+	if err != nil {
+		return false
+	}
+	if err := s.applyOverrides(&loaded, payload); err != nil {
+		return false
+	}
+	applyDefaults(&loaded)
+	got, err := yaml.Marshal(loaded)
+	return err == nil && bytes.Equal(got, want)
 }
 
 // Reload re-reads overrides from the override store and updates the in-memory

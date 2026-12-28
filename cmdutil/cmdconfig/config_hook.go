@@ -46,7 +46,7 @@ type ConfigHook[T any] struct {
 	ValidateFields bool
 	// OverrideStore, if not nil, is called after the static configuration files
 	// are parsed to obtain the objstore.Store and key used to open a *Store[T]
-	// for dynamic JSON overrides. The opened *Store[T] is added to the context
+	// for dynamic YAML overrides. The opened *Store[T] is added to the context
 	// via cmdutil.ContextWithValue and its active configuration becomes the
 	// configuration passed to validation, the context, and Store.
 	OverrideStore func(ctx context.Context, cfg T, loc *Located) (objstore.Store, string, error)
