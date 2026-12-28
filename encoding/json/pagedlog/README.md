@@ -1,0 +1,226 @@
+# Package [cloudeng.io/encoding/json/pagedlog](https://pkg.go.dev/cloudeng.io/encoding/json/pagedlog?tab=doc)
+
+```go
+import cloudeng.io/encoding/json/pagedlog
+```
+
+Package pagedlog provides paged access to JSON Lines (JSONL) logs that may
+be too large to load into memory. It reads logs written by other programs,
+including logs that are being appended to and rotated as they are read.
+
+A log is an ordered set of files, newest first, such as a file and its
+rotated backups (log.jsonl, log.jsonl.1, ...). A Reader returns pages of
+entries, decoded from the log's lines, either backwards from the newest
+entry (Latest, Before) or forwards from the oldest or from a given position
+(After). Files are read in fixed size chunks, so the cost of reading a page
+depends on the size of the page, not on the size of the log, and lines that
+are longer than a configurable limit are skipped rather than accumulated.
+
+A position in a log is a Cursor: a byte offset in a file, which is
+identified by its file system identity (its inode on Unix systems), rather
+than by its name. A cursor therefore remains valid when a log is rotated and
+its file renamed. Once rotation deletes the file, reading backwards from the
+cursor returns nothing, and reading forwards starts from the oldest entry
+that remains, with Page.Reset set.
+
+The last line of a log's newest file is ignored until it is terminated by a
+newline, since it may still be being written. Lines in older files need not
+be terminated.
+
+## Constants
+### DefaultChunkSize, DefaultMaxLineSize
+```go
+const (
+	// DefaultChunkSize is the default size of the chunks that files are read in.
+	DefaultChunkSize = 32 * 1024
+	// DefaultMaxLineSize is the default size of the longest line that is
+	// decoded; longer lines are skipped.
+	DefaultMaxLineSize = 1024 * 1024
+)
+```
+
+
+
+## Variables
+### ErrSkip
+```go
+ErrSkip = errors.New("pagedlog: skip line")
+
+```
+ErrSkip may be returned by a Decoder to skip a line without counting it in
+Page.Skipped, e.g. to select only lines of interest.
+
+
+
+## Types
+### Type Cursor
+```go
+type Cursor struct {
+	// File is the file system identity of the file.
+	File uint64 `json:"file"`
+	// Offset is the byte offset in the file.
+	Offset int64 `json:"offset"`
+}
+```
+Cursor is a position in a log: a byte offset in one of its files, which is
+at the start of a line or at the end of the file. The zero Cursor refers to
+no position.
+
+### Methods
+
+```go
+func (c Cursor) IsZero() bool
+```
+IsZero reports whether c is the zero Cursor.
+
+
+
+
+### Type Decoder
+```go
+type Decoder[T any] func(line []byte) (T, error)
+```
+Decoder decodes a line of a log, which has no leading or trailing white
+space and is never empty. The line must not be retained since its storage is
+reused. A Decoder returns ErrSkip to skip a line; any other error skips it
+and counts it in Page.Skipped.
+
+### Functions
+
+```go
+func JSONDecoder[T any]() Decoder[T]
+```
+JSONDecoder returns a Decoder that uses json.Unmarshal.
+
+
+
+
+### Type Entry
+```go
+type Entry[T any] struct {
+	Value      T
+	Start, End Cursor
+}
+```
+Entry is a value decoded from a line of a log, together with where the line
+is: between Start and End, which includes the line's newline.
+
+
+### Type Option
+```go
+type Option func(*options)
+```
+Option configures a Reader.
+
+### Functions
+
+```go
+func WithChunkSize(n int) Option
+```
+WithChunkSize sets the size of the chunks that files are read in, which is
+at least 64 bytes.
+
+
+```go
+func WithMaxLineSize(n int) Option
+```
+WithMaxLineSize sets the size of the longest line that is decoded;
+longer lines are skipped, and counted in Page.Skipped, without being held in
+memory.
+
+
+
+
+### Type Page
+```go
+type Page[T any] struct {
+	// Entries are the entries read, in the order read.
+	Entries []Entry[T]
+	// Next is where to continue reading from. When reading backwards it is
+	// set only if HasMore is. When reading forwards it is set whenever the
+	// log has a file, so that entries appended later can be read from it.
+	Next Cursor
+	// HasMore reports whether there may be more entries in the direction read.
+	HasMore bool
+	// Skipped is the number of lines that were skipped because they could
+	// not be decoded or were longer than the maximum line size.
+	Skipped int
+	// Reset is set when reading forwards from a cursor whose file no longer
+	// exists, or has been truncated to before the cursor, so that reading
+	// restarted from the oldest entry, or the start of the truncated file.
+	Reset bool
+}
+```
+Page is a page of entries read from a log: newest first when read backwards
+and oldest first when read forwards.
+
+
+### Type Reader
+```go
+type Reader[T any] struct {
+	// contains filtered or unexported fields
+}
+```
+Reader reads pages of entries from a log. It holds no open files or other
+state between calls and is safe for concurrent use; each call reads the
+log's files as they are when it starts.
+
+### Functions
+
+```go
+func NewReader[T any](decode Decoder[T], files []string, opts ...Option) *Reader[T]
+```
+NewReader returns a Reader for the log made up of files, newest first,
+which decodes lines with decode, or JSONDecoder if decode is nil. Files that
+do not exist are treated as empty.
+
+
+
+### Methods
+
+```go
+func (r *Reader[T]) After(ctx context.Context, c Cursor, limit int) (Page[T], error)
+```
+After returns up to limit of the entries after c, oldest first, or of the
+log's oldest entries if c is the zero Cursor. If c's file no longer exists,
+reading starts from the oldest entry, and if it has been truncated to before
+c, from the start of the file; in either case Page.Reset is set.
+
+
+```go
+func (r *Reader[T]) Before(ctx context.Context, c Cursor, limit int) (Page[T], error)
+```
+Before returns up to limit of the entries before c, newest first. The page
+is empty if c's file no longer exists.
+
+
+```go
+func (r *Reader[T]) Files() []string
+```
+Files returns the log's files, newest first.
+
+
+```go
+func (r *Reader[T]) Head(ctx context.Context) (Cursor, error)
+```
+Head returns the position after the log's newest complete line, from which
+After returns only entries appended later, or the zero Cursor if the log has
+no files.
+
+
+```go
+func (r *Reader[T]) Latest(ctx context.Context, limit int) (Page[T], error)
+```
+Latest returns up to limit of the log's newest entries, newest first.
+
+
+
+
+
+
+## Examples
+### [ExampleReader](https://pkg.go.dev/cloudeng.io/encoding/json/pagedlog?tab=doc#example-Reader)
+
+
+
+
