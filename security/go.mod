@@ -13,7 +13,7 @@ require (
 	cloudeng.io/errors v0.0.14-0.20261211200254-402a023bdfa8 // indirect
 	cloudeng.io/path v0.0.10-0.20261211200254-402a023bdfa8 // indirect
 	cloudeng.io/sync v0.0.14-0.20261211200254-402a023bdfa8 // indirect
-	cloudeng.io/sys v0.0.0-20261213005701-54057fd3561a // indirect
+	cloudeng.io/sys v0.0.0-20261228224046-f52e6dac40a0 // indirect
 	cloudeng.io/types v0.0.0-20261026191912-bcd1dece5d6c // indirect
 	golang.org/x/sys v0.51.0 // indirect
 )
