@@ -76,14 +76,24 @@ func (mu *Mutex) TryLock() (unlock func(), ok bool, err error) {
 	if mu.Path == "" {
 		panic("lockedfile.Mutex: missing Path during TryLock")
 	}
-	// Fast path and non-blocking guarantee: if another goroutine in this process
-	// already holds the mutex, return immediately without touching the
-	// filesystem. Using the non-blocking sync.Mutex.TryLock here (rather than the
-	// blocking Lock used by Lock/RLock) is what keeps TryLock itself non-blocking.
+	return mu.tryFileLock(os.O_RDWR|os.O_CREATE, 0666)
+}
+
+// TryRLock is like RLock but returns a nil unlock, false, and a nil error
+// when the lock would block. The lock file must already exist.
+func (mu *Mutex) TryRLock() (unlock func(), ok bool, err error) {
+	if mu.Path == "" {
+		panic("lockedfile.Mutex: missing Path during TryRLock")
+	}
+	return mu.tryFileLock(os.O_RDONLY, 0444)
+}
+
+func (mu *Mutex) tryFileLock(flag int, perm os.FileMode) (func(), bool, error) {
+	// Check contention on the receiver without waiting for the local mutex.
 	if !mu.mu.TryLock() {
 		return nil, false, nil
 	}
-	f, ok, err := TryOpenFile(mu.Path, os.O_RDWR|os.O_CREATE, 0666)
+	f, ok, err := TryOpenFile(mu.Path, flag, perm)
 	if err != nil || !ok {
 		mu.mu.Unlock()
 		return nil, ok, err
