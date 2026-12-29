@@ -15,7 +15,6 @@ import (
 
 	"cloudeng.io/algo/ratecontrol"
 	"cloudeng.io/errors"
-	"cloudeng.io/os/executil"
 )
 
 // Properties represents the properties of a virtual machine instance.
@@ -325,11 +324,11 @@ var (
 // error if an unexpected intermediate state is observed.
 func WaitForState(ctx context.Context, inst Instance, backoff ratecontrol.Backoff, final State, intermediate ...State) error {
 	found := WaitForStateFunc(inst, final, intermediate)
-	return executil.WaitForBackoff(ctx, backoff, found)
+	return ratecontrol.WaitForBackoff(ctx, backoff, found)
 }
 
-// WaitForStateFunc returns a function that can be used with executil.
-// WaitForS to wait for an instance to reach a final state, optionally
+// WaitForStateFunc returns a function that can be used with
+// ratecontrol.WaitFor to wait for an instance to reach a final state, optionally
 // checking for allowed intermediate states along the way.
 func WaitForStateFunc(inst Instance, final State, intermediate []State) func(context.Context) (bool, error) {
 	return func(ctx context.Context) (bool, error) {
