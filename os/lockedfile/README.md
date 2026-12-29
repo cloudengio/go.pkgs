@@ -70,6 +70,12 @@ The associated file descriptor has mode O_RDWR and the file is write-locked.
 
 
 ```go
+func EditBackoff(ctx context.Context, backoff ratecontrol.Backoff, name string) (*File, bool, error)
+```
+EditBackoff is like TryEdit but retries as described above.
+
+
+```go
 func Open(name string) (*File, error)
 ```
 Open is like os.Open, but returns a read-locked file.
@@ -81,6 +87,12 @@ func OpenFile(name string, flag int, perm os.FileMode) (*File, error)
 OpenFile is like os.OpenFile, but returns a locked file. If flag includes
 os.O_WRONLY or os.O_RDWR, the file is write-locked; otherwise, it is
 read-locked.
+
+
+```go
+func OpenFileBackoff(ctx context.Context, backoff ratecontrol.Backoff, name string, flag int, perm os.FileMode) (*File, bool, error)
+```
+OpenFileBackoff is like TryOpenFile but retries as described above.
 
 
 ```go
@@ -156,9 +168,21 @@ accompanying error. (See https://golang.org/issue/20803.)
 
 
 ```go
+func (mu *Mutex) LockBackoff(ctx context.Context, backoff ratecontrol.Backoff) (unlock func(), ok bool, err error)
+```
+LockBackoff is like TryLock but retries as described above.
+
+
+```go
 func (mu *Mutex) RLock() (unlock func(), err error)
 ```
 RLock attempts to lock the Mutex for read-only access.
+
+
+```go
+func (mu *Mutex) RLockBackoff(ctx context.Context, backoff ratecontrol.Backoff) (unlock func(), ok bool, err error)
+```
+RLockBackoff is like TryRLock but retries as described above.
 
 
 ```go
@@ -166,6 +190,12 @@ func (mu *Mutex) RLockCreate() (unlock func(), err error)
 ```
 RLockCreate attempts to lock the Mutex for read-only access but will create
 the lock file if one does not already exist.
+
+
+```go
+func (mu *Mutex) RLockCreateBackoff(ctx context.Context, backoff ratecontrol.Backoff) (unlock func(), ok bool, err error)
+```
+RLockCreateBackoff is like TryRLockCreate but retries as described above.
 
 
 ```go
@@ -182,6 +212,27 @@ error and a nil unlock) if the Mutex is already locked by another process.
 This makes a Mutex suitable for single-instance enforcement: the lock is
 held until unlock is called or the process exits (including on crash),
 so it never goes stale.
+
+
+```go
+func (mu *Mutex) TryRLock() (unlock func(), ok bool, err error)
+```
+TryRLock is like RLock but, instead of blocking, returns a nil unlock,
+false, and a nil error when the lock would block, including when another
+goroutine holds mu, since readers using the same Mutex exclude each other.
+The lock file must already exist, otherwise an error satisfying
+os.IsNotExist is returned: use TryRLockCreate to create it.
+
+On Plan 9 there are no shared locks: a read lock is exclusive, so TryRLock
+fails whenever the file is locked at all, and it sets the file's exclusive
+mode bit.
+
+
+```go
+func (mu *Mutex) TryRLockCreate() (unlock func(), ok bool, err error)
+```
+TryRLockCreate is like TryRLock but creates the lock file if it does not
+exist.
 
 
 

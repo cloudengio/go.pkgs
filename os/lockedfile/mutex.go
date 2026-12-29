@@ -76,14 +76,53 @@ func (mu *Mutex) TryLock() (unlock func(), ok bool, err error) {
 	if mu.Path == "" {
 		panic("lockedfile.Mutex: missing Path during TryLock")
 	}
-	// Fast path and non-blocking guarantee: if another goroutine in this process
-	// already holds the mutex, return immediately without touching the
-	// filesystem. Using the non-blocking sync.Mutex.TryLock here (rather than the
-	// blocking Lock used by Lock/RLock) is what keeps TryLock itself non-blocking.
+	return mu.tryFileLock(os.O_RDWR|os.O_CREATE, 0666)
+}
+
+// TryRLock is like RLock but, instead of blocking, returns a nil unlock, false,
+// and a nil error when the lock would block, including when another goroutine
+// holds mu, since readers using the same Mutex exclude each other. The lock
+// file must already exist, otherwise an error satisfying os.IsNotExist is
+// returned: use TryRLockCreate to create it.
+//
+// On Plan 9 there are no shared locks: a read lock is exclusive, so TryRLock
+// fails whenever the file is locked at all, and it sets the file's exclusive
+// mode bit.
+func (mu *Mutex) TryRLock() (unlock func(), ok bool, err error) {
+	if mu.Path == "" {
+		panic("lockedfile.Mutex: missing Path during TryRLock")
+	}
+	return mu.tryFileLock(os.O_RDONLY, 0444)
+}
+
+// TryRLockCreate is like TryRLock but creates the lock file if it does not
+// exist.
+func (mu *Mutex) TryRLockCreate() (unlock func(), ok bool, err error) {
+	if mu.Path == "" {
+		panic("lockedfile.Mutex: missing Path during TryRLockCreate")
+	}
+	unlock, ok, err = mu.tryFileLock(os.O_RDONLY, 0444)
+	if err == nil || !os.IsNotExist(err) {
+		return unlock, ok, err
+	}
+	// Creating the file does not lock it, so this does not block.
+	f, err := os.OpenFile(mu.Path, os.O_RDWR|os.O_CREATE, 0666)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := f.Close(); err != nil {
+		return nil, false, err
+	}
+	return mu.tryFileLock(os.O_RDONLY, 0444)
+}
+
+func (mu *Mutex) tryFileLock(flag int, perm os.FileMode) (func(), bool, error) {
+	// Use sync.Mutex.TryLock, rather than the blocking Lock that Lock and RLock
+	// use, to keep this non-blocking when another goroutine holds mu.
 	if !mu.mu.TryLock() {
 		return nil, false, nil
 	}
-	f, ok, err := TryOpenFile(mu.Path, os.O_RDWR|os.O_CREATE, 0666)
+	f, ok, err := TryOpenFile(mu.Path, flag, perm)
 	if err != nil || !ok {
 		mu.mu.Unlock()
 		return nil, ok, err
