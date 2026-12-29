@@ -21,7 +21,6 @@ import (
 
 	"cloudeng.io/algo/ratecontrol"
 	"cloudeng.io/errors"
-	"cloudeng.io/os/executil"
 	"cloudeng.io/sync/ctxsync"
 	"cloudeng.io/sync/errgroup"
 	"cloudeng.io/vms"
@@ -637,7 +636,7 @@ func (p *Pool) requestReplenish() {
 func (p *Pool) createVMWithRetry(ctx context.Context) error {
 	timeout := p.options.createBackoff.TotalTimeout()
 	var lastErr error
-	err := executil.WaitForBackoff(ctx, p.options.createBackoff.NewBackoff(),
+	err := ratecontrol.WaitForBackoff(ctx, p.options.createBackoff.NewBackoff(),
 		func(ctx context.Context) (bool, error) {
 			lastErr = p.attemptCreateVM(ctx, timeout)
 			return lastErr == nil, nil
