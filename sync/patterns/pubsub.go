@@ -41,6 +41,15 @@ func (s *Subscriber[T]) Done() <-chan struct{} {
 	return s.alive
 }
 
+// Dropped returns the number of items that have been dropped for this
+// subscriber, oldest first, because its buffer was full when they were
+// published. A consumer that must not miss items, or that maintains state
+// from them, can compare it with an earlier value to detect a loss and
+// recover, e.g. by resynchronizing from the source of the items.
+func (s *Subscriber[T]) Dropped() uint64 {
+	return s.ch.Dropped()
+}
+
 const (
 	DefaultPubSubCapacity = 100
 )

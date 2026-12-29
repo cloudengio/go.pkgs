@@ -406,6 +406,10 @@ func TestPubSubDropOldest(t *testing.T) {
 	if got := drainSub(sub); !slices.Equal(got, []int{3, 4, 5}) {
 		t.Errorf("got %v, want [3 4 5]", got)
 	}
+	// The count is final once the subscription has been drained.
+	if got := sub.Dropped(); got != 2 {
+		t.Errorf("Dropped: got %v, want 2", got)
+	}
 }
 
 func TestPubSubDropOldestPerSubscriber(t *testing.T) {
@@ -434,6 +438,25 @@ func TestPubSubDropOldestPerSubscriber(t *testing.T) {
 		if got := drainSub(sub); !slices.Equal(got, want) {
 			t.Errorf("sub[%d]: got %v, want %v", idx, got, want)
 		}
+		if got := sub.Dropped(); got != publishes-capacity {
+			t.Errorf("sub[%d]: Dropped: got %v, want %v", idx, got, publishes-capacity)
+		}
+	}
+}
+
+func TestPubSubNoDrops(t *testing.T) {
+	defer synctestutil.AssertNoGoroutinesRacy(t, time.Second)()
+	ps := patterns.NewPubSub[int]()
+	sub := ps.Subscribe(context.Background(), 3)
+	ps.Publish(1)
+	ps.Publish(2)
+	ps.Publish(3)
+	ps.Close()
+	if got := drainSub(sub); !slices.Equal(got, []int{1, 2, 3}) {
+		t.Errorf("got %v", got)
+	}
+	if got := sub.Dropped(); got != 0 {
+		t.Errorf("Dropped: got %v, want 0", got)
 	}
 }
 
