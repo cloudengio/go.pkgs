@@ -2,17 +2,15 @@
 // Use of this source code is governed by the Apache-2.0
 // license that can be found in the LICENSE file.
 
-package executil_test
+package ratecontrol_test
 
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
 	"cloudeng.io/algo/ratecontrol"
-	"cloudeng.io/os/executil"
 )
 
 // fakeBackoff is a ratecontrol.Backoff whose delays are instant, so that tests
@@ -61,7 +59,7 @@ func TestWaitForBackoff_ImmediateDone(t *testing.T) {
 		calls++
 		return true, nil
 	}
-	if err := executil.WaitForBackoff(context.Background(), backoff, check); err != nil {
+	if err := ratecontrol.WaitForBackoff(context.Background(), backoff, check); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if calls != 1 {
@@ -76,7 +74,7 @@ func TestWaitForBackoff_ImmediateDone(t *testing.T) {
 func TestWaitForBackoff_ImmediateDoneWithError(t *testing.T) {
 	want := errors.New("done but failed")
 	check := func(_ context.Context) (bool, error) { return true, want }
-	err := executil.WaitForBackoff(context.Background(), &fakeBackoff{steps: 5}, check)
+	err := ratecontrol.WaitForBackoff(context.Background(), &fakeBackoff{steps: 5}, check)
 	if !errors.Is(err, want) {
 		t.Fatalf("got %v, want %v", err, want)
 	}
@@ -90,7 +88,7 @@ func TestWaitForBackoff_PollsUntilDone(t *testing.T) {
 		calls++
 		return calls >= target, nil
 	}
-	if err := executil.WaitForBackoff(context.Background(), backoff, check); err != nil {
+	if err := ratecontrol.WaitForBackoff(context.Background(), backoff, check); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if calls != target {
@@ -112,7 +110,7 @@ func TestWaitForBackoff_DoneWithErrorAfterRetries(t *testing.T) {
 		}
 		return true, want
 	}
-	err := executil.WaitForBackoff(context.Background(), &fakeBackoff{steps: 5}, check)
+	err := ratecontrol.WaitForBackoff(context.Background(), &fakeBackoff{steps: 5}, check)
 	if !errors.Is(err, want) {
 		t.Fatalf("got %v, want %v", err, want)
 	}
@@ -131,7 +129,7 @@ func TestWaitForBackoff_TransientErrorContinues(t *testing.T) {
 		}
 		return true, nil
 	}
-	if err := executil.WaitForBackoff(context.Background(), &fakeBackoff{steps: 10}, check); err != nil {
+	if err := ratecontrol.WaitForBackoff(context.Background(), &fakeBackoff{steps: 10}, check); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if calls != target {
@@ -147,11 +145,11 @@ func TestWaitForBackoff_Exhausted(t *testing.T) {
 		calls++
 		return false, nil // never done
 	}
-	err := executil.WaitForBackoff(context.Background(), backoff, check)
+	err := ratecontrol.WaitForBackoff(context.Background(), backoff, check)
 	if err == nil {
 		t.Fatal("got nil error, want the backoff to report that it is done")
 	}
-	if !strings.Contains(err.Error(), "backoff done") {
+	if !errors.Is(err, ratecontrol.ErrBackoffExhausted) {
 		t.Errorf("error %q does not report that the backoff is done", err)
 	}
 	// The pre-loop check plus one per delay, then the closed channel ends it.
@@ -174,7 +172,7 @@ func TestWaitForBackoff_ContextCancelledWhileWaiting(t *testing.T) {
 		cancel()
 		return false, nil
 	}
-	err := executil.WaitForBackoff(ctx, &fakeBackoff{blocked: true}, check)
+	err := ratecontrol.WaitForBackoff(ctx, &fakeBackoff{blocked: true}, check)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v, want context.Canceled", err)
 	}
@@ -194,7 +192,7 @@ func TestWaitForBackoff_ContextAlreadyCancelled(t *testing.T) {
 		calls++
 		return false, nil
 	}
-	err := executil.WaitForBackoff(ctx, &fakeBackoff{blocked: true}, check)
+	err := ratecontrol.WaitForBackoff(ctx, &fakeBackoff{blocked: true}, check)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v, want context.Canceled", err)
 	}
@@ -207,7 +205,7 @@ func TestWaitForBackoff_ContextTimeout(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*tick)
 	defer cancel()
 
-	err := executil.WaitForBackoff(ctx, &fakeBackoff{blocked: true},
+	err := ratecontrol.WaitForBackoff(ctx, &fakeBackoff{blocked: true},
 		func(_ context.Context) (bool, error) { return false, nil })
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("got %v, want context.DeadlineExceeded", err)
@@ -222,7 +220,7 @@ func TestWaitForBackoff_CheckReceivesContext(t *testing.T) {
 		gotCtx = c
 		return true, nil
 	}
-	if err := executil.WaitForBackoff(ctx, &fakeBackoff{steps: 1}, check); err != nil {
+	if err := ratecontrol.WaitForBackoff(ctx, &fakeBackoff{steps: 1}, check); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if gotCtx != ctx {
@@ -240,11 +238,11 @@ func TestWaitForBackoff_ExponentialBackoff(t *testing.T) {
 		calls++
 		return false, nil // never done, so the backoff runs to its limit
 	}
-	err := executil.WaitForBackoff(context.Background(), backoff, check)
+	err := ratecontrol.WaitForBackoff(context.Background(), backoff, check)
 	if err == nil {
 		t.Fatal("got nil error, want the backoff to report that it is done")
 	}
-	if !strings.Contains(err.Error(), "backoff done") {
+	if !errors.Is(err, ratecontrol.ErrBackoffExhausted) {
 		t.Errorf("error %q does not report that the backoff is done", err)
 	}
 	if got, want := calls, steps+1; got != want {
@@ -267,7 +265,7 @@ func TestWaitForBackoff_NoBackoff(t *testing.T) {
 		calls++
 		return calls >= target, nil
 	}
-	if err := executil.WaitForBackoff(context.Background(), backoff, check); err != nil {
+	if err := ratecontrol.WaitForBackoff(context.Background(), backoff, check); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if calls != target {
@@ -289,11 +287,11 @@ func TestWaitForBackoff_ExponentialBackoffOffset(t *testing.T) {
 		calls++
 		return false, nil // never done, so the backoff runs to its limit
 	}
-	err := executil.WaitForBackoff(context.Background(), backoff, check)
+	err := ratecontrol.WaitForBackoff(context.Background(), backoff, check)
 	if err == nil {
 		t.Fatal("got nil error, want the backoff to report that it is done")
 	}
-	if !strings.Contains(err.Error(), "backoff done") {
+	if !errors.Is(err, ratecontrol.ErrBackoffExhausted) {
 		t.Errorf("error %q does not report that the backoff is done", err)
 	}
 	if got, want := calls, steps+1; got != want {
@@ -314,7 +312,7 @@ func TestWaitForBackoff_ExponentialBackoffSucceedsBeforeLimit(t *testing.T) {
 		calls++
 		return calls >= 3, nil
 	}
-	if err := executil.WaitForBackoff(context.Background(), backoff, check); err != nil {
+	if err := ratecontrol.WaitForBackoff(context.Background(), backoff, check); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if got, want := backoff.Retries(), 2; got != want {

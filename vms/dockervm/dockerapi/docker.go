@@ -20,7 +20,7 @@ import (
 	mobycontainer "github.com/moby/moby/api/types/container"
 	mobyclient "github.com/moby/moby/client"
 
-	"cloudeng.io/os/executil"
+	"cloudeng.io/algo/ratecontrol"
 	"cloudeng.io/vms"
 	"cloudeng.io/vms/ociimage"
 )
@@ -427,7 +427,7 @@ func (inst *Instance) waitForDockerStatus(ctx context.Context, status string) er
 		}
 		return string(result.Container.State.Status) == status, nil
 	}
-	return executil.WaitFor(ctx, inst.opts.pollingInterval, found)
+	return ratecontrol.WaitFor(ctx, inst.opts.pollingInterval, found)
 }
 
 func (inst *Instance) fetchContainerIP(ctx context.Context, cid string) (string, error) {
