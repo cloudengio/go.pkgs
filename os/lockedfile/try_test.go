@@ -98,6 +98,35 @@ func TestMutexTryLockNonBlocking(t *testing.T) {
 	}
 }
 
+func mustTryRLock(t *testing.T, mu *lockedfile.Mutex) func() {
+	t.Helper()
+	unlock, ok, err := mu.TryRLock()
+	if err != nil || !ok || unlock == nil {
+		t.Fatalf("TryRLock: ok=%v, err=%v", ok, err)
+	}
+	return unlock
+}
+
+func mustFailTryRLock(t *testing.T, mu *lockedfile.Mutex) {
+	t.Helper()
+	if unlock, ok, err := mu.TryRLock(); unlock != nil || ok || err != nil {
+		if unlock != nil {
+			unlock()
+		}
+		t.Fatalf("TryRLock when held: ok=%v, err=%v, want ok=false err=nil", ok, err)
+	}
+}
+
+func mustFailTryEdit(t *testing.T, path string) {
+	t.Helper()
+	if f, ok, err := lockedfile.TryEdit(path); err != nil || ok {
+		if f != nil {
+			_ = f.Close()
+		}
+		t.Fatalf("TryEdit when held: ok=%v, err=%v, want ok=false err=nil", ok, err)
+	}
+}
+
 func TestMutexTryRLockMissingFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing.lock")
 	mu := lockedfile.MutexAt(path)
@@ -110,20 +139,39 @@ func TestMutexTryRLockMissingFile(t *testing.T) {
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	unlock, ok, err := mu.TryRLock()
-	if err != nil || !ok || unlock == nil {
-		t.Fatalf("TryRLock after creating file: ok=%v, err=%v", ok, err)
-	}
+	unlock := mustTryRLock(t, mu)
 	defer unlock()
-	if second, ok, err := mu.TryRLock(); second != nil || ok || err != nil {
-		t.Fatalf("TryRLock held mutex: unlock present=%v, ok=%v, err=%v", second != nil, ok, err)
+	mustFailTryRLock(t, mu)
+	mustFailTryEdit(t, path)
+}
+
+func TestMutexTryRLockShared(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "shared.lock")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if write, ok, err := lockedfile.TryEdit(path); write != nil || ok || err != nil {
-		if write != nil {
-			_ = write.Close()
+	mu1 := lockedfile.MutexAt(path)
+	mu2 := lockedfile.MutexAt(path)
+	u1 := mustTryRLock(t, mu1)
+	u2 := mustTryRLock(t, mu2)
+
+	mustFailTryEdit(t, path)
+	if u3, ok, err := lockedfile.MutexAt(path).TryLock(); u3 != nil || ok || err != nil {
+		if u3 != nil {
+			u3()
 		}
-		t.Fatalf("TryEdit while read locked: ok=%v, err=%v", ok, err)
+		t.Fatalf("TryLock while read locked: ok=%v, err=%v", ok, err)
 	}
+
+	u1()
+	mustFailTryEdit(t, path)
+	u2()
+
+	f, ok, err := lockedfile.TryEdit(path)
+	if err != nil || !ok {
+		t.Fatalf("TryEdit after releasing readers: ok=%v, err=%v", ok, err)
+	}
+	_ = f.Close()
 }
 
 // lockHelperEnv, when set, turns the test binary into a helper that acquires the
@@ -151,6 +199,20 @@ func TestTryLockHelper(t *testing.T) {
 	_ = f.Close()
 }
 
+func waitForReady(t *testing.T, ready string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(ready); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("child never acquired the lock")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestTryLockCrossProcess(t *testing.T) {
 	testenv.MustHaveExec(t)
 	path := filepath.Join(t.TempDir(), "cross.lock")
@@ -167,47 +229,65 @@ func TestTryLockCrossProcess(t *testing.T) {
 	}
 	defer func() { _ = stdin.Close(); _ = cmd.Wait() }()
 
-	ready := path + ".ready"
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if _, err := os.Stat(ready); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("child never acquired the lock")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitForReady(t, path+".ready")
 
 	// The parent must not be able to acquire the lock the child holds.
-	if f, ok, err := lockedfile.TryEdit(path); err != nil || ok {
-		if f != nil {
-			_ = f.Close()
-		}
-		t.Fatalf("parent TryEdit: ok=%v err=%v, want ok=false err=nil", ok, err)
-	}
+	mustFailTryEdit(t, path)
 
 	mu := lockedfile.MutexAt(path)
-	if unlock, ok, err := mu.TryRLock(); unlock != nil || ok || err != nil {
-		if unlock != nil {
-			unlock()
-		}
-		t.Fatalf("parent TryRLock: ok=%v err=%v, want ok=false err=nil", ok, err)
-	}
+	mustFailTryRLock(t, mu)
 
 	// Release the child, then the lock must be acquirable.
 	_ = stdin.Close()
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("child exited with error: %v", err)
 	}
-	unlock, ok, err := mu.TryRLock()
-	if err != nil || !ok || unlock == nil {
-		t.Fatalf("TryRLock after child exit: ok=%v err=%v", ok, err)
-	}
-	unlock()
+	mustTryRLock(t, mu)()
 	f, ok, err := lockedfile.TryEdit(path)
 	if err != nil || !ok {
 		t.Fatalf("TryEdit after releasing the reader: ok=%v err=%v", ok, err)
 	}
 	_ = f.Close()
+}
+
+func TestMutexTryRLockCreate(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "created.lock")
+	mu := lockedfile.MutexAt(path)
+	unlock, ok, err := mu.TryRLockCreate()
+	if err != nil || !ok || unlock == nil {
+		t.Fatalf("TryRLockCreate: ok=%v, err=%v", ok, err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("lock file not created: %v", err)
+	}
+	// Shared with another reader, exclusive of a writer and of this Mutex.
+	u2, ok, err := lockedfile.MutexAt(path).TryRLockCreate()
+	if err != nil || !ok {
+		t.Fatalf("second reader: ok=%v, err=%v", ok, err)
+	}
+	mustFailTryRLock(t, mu)
+	mustFailTryEdit(t, path)
+	unlock()
+	u2()
+
+	// A held write lock is not an error, and the file is not created again.
+	f, ok, err := lockedfile.TryEdit(path)
+	if err != nil || !ok {
+		t.Fatalf("TryEdit: ok=%v, err=%v", ok, err)
+	}
+	if u, ok, err := lockedfile.MutexAt(path).TryRLockCreate(); u != nil || ok || err != nil {
+		t.Fatalf("TryRLockCreate while write locked: ok=%v, err=%v", ok, err)
+	}
+	_ = f.Close()
+}
+
+func TestMutexTryRLockCreateError(t *testing.T) {
+	bad := lockedfile.MutexAt(filepath.Join(t.TempDir(), "no", "such", "dir", "x.lock"))
+	// The Mutex is not left locked by a failure, so the error is repeated.
+	for range 2 {
+		if u, ok, err := bad.TryRLockCreate(); u != nil || ok || err == nil {
+			t.Fatalf("TryRLockCreate in missing dir: ok=%v, err=%v", ok, err)
+		}
+	}
 }
