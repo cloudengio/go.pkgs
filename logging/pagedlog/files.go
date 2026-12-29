@@ -72,6 +72,41 @@ func fileSig(f *os.File, size int64) (uint64, error) {
 	return h.Sum64() | 1, nil
 }
 
+// atLineStart reports whether off is at the start of a line of f, or at its
+// end.
+func (f file) atLineStart(off int64) (bool, error) {
+	if off <= 0 || off >= f.size {
+		return true, nil
+	}
+	var b [1]byte
+	if err := f.readAt(b[:], off-1); err != nil {
+		return false, err
+	}
+	return b[0] == '\n', nil
+}
+
+// nextLineStart returns off if it is at the start of a line of f, and
+// otherwise the offset of the start of the next line, or the end of f if
+// there is none.
+func (f file) nextLineStart(off int64, chunkSize int) (int64, error) {
+	ok, err := f.atLineStart(off)
+	if err != nil || ok {
+		return off, err
+	}
+	buf := make([]byte, chunkSize)
+	for pos := off; pos < f.size; {
+		chunk := buf[:min(int64(len(buf)), f.size-pos)]
+		if err := f.readAt(chunk, pos); err != nil {
+			return 0, err
+		}
+		if i := bytes.IndexByte(chunk, '\n'); i >= 0 {
+			return pos + int64(i) + 1, nil
+		}
+		pos += int64(len(chunk))
+	}
+	return f.size, nil
+}
+
 // readAt fills buf from off, which must lie within the size recorded when
 // the file was opened.
 func (f file) readAt(buf []byte, off int64) error {

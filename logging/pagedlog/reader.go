@@ -48,7 +48,7 @@ func (r *Reader[T]) Latest(ctx context.Context, limit int) (Page[T], error) {
 		return Page[T]{}, err
 	}
 	defer s.close()
-	return r.backward(ctx, s, 0, -1, limit)
+	return r.backward(ctx, s, 0, -1, false, limit)
 }
 
 // Before returns up to limit of the entries before c, newest first. The page
@@ -67,7 +67,11 @@ func (r *Reader[T]) Before(ctx context.Context, c Cursor, limit int) (Page[T], e
 	if idx < 0 || rewritten {
 		return Page[T]{}, nil
 	}
-	return r.backward(ctx, s, idx, c.Offset, limit)
+	aligned, err := s[idx].atLineStart(c.Offset)
+	if err != nil {
+		return Page[T]{}, err
+	}
+	return r.backward(ctx, s, idx, c.Offset, !aligned, limit)
 }
 
 // After returns up to limit of the entries after c, oldest first, or of the
@@ -94,7 +98,11 @@ func (r *Reader[T]) After(ctx context.Context, c Cursor, limit int) (Page[T], er
 	case rewritten:
 		return r.forward(ctx, s, idx, 0, limit, true)
 	}
-	return r.forward(ctx, s, idx, c.Offset, limit, false)
+	start, err := s[idx].nextLineStart(c.Offset, r.opts.chunkSize)
+	if err != nil {
+		return Page[T]{}, err
+	}
+	return r.forward(ctx, s, idx, start, limit, false)
 }
 
 // Head returns the position after the log's newest complete line, from
@@ -130,8 +138,9 @@ func (r *Reader[T]) Head(ctx context.Context) (Cursor, error) {
 
 // backward reads up to limit entries, newest first, from the files of s
 // starting with s[idx], which is read from end, or from its end if end is
-// negative.
-func (r *Reader[T]) backward(ctx context.Context, s snapshot, idx int, end int64, limit int) (Page[T], error) {
+// negative. If midLine is set, end is not at the start of a line and the
+// part of the line before it is ignored.
+func (r *Reader[T]) backward(ctx context.Context, s snapshot, idx int, end int64, midLine bool, limit int) (Page[T], error) {
 	p := newPager(r.decode, r.opts, limit)
 	for ; idx < len(s); idx++ {
 		f := s[idx]
@@ -139,7 +148,8 @@ func (r *Reader[T]) backward(ctx context.Context, s snapshot, idx int, end int64
 			end = f.size
 		}
 		// Only the newest file's last line may be incomplete.
-		start, err := p.backwardFile(ctx, f, end, idx == 0 && end == f.size)
+		start, err := p.backwardFile(ctx, f, end, midLine || (idx == 0 && end == f.size))
+		midLine = false
 		if err != nil {
 			return Page[T]{}, err
 		}

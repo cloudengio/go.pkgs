@@ -51,13 +51,26 @@ import (
 // has been rewritten in place, and also a reused inode where the birth time
 // is not available, unless the new file starts with the same line.
 //
-// Only cursors returned by a Reader carry the device, birth time and
-// fingerprint; a Cursor created from File and Offset alone matches any file
-// with that inode. Cursors are therefore meant to be held for short periods
-// by the process reading the log, not stored or sent to other processes.
-// Cursors are comparable, but a cursor returned before a file's first line
-// was complete has no fingerprint and so differs from one for the same
-// position returned later.
+// Cursors may be held by the process that obtained them, or encoded with
+// MarshalText, e.g. as page tokens for the clients of an API, and decoded
+// with UnmarshalText, by any process with a Reader for the same files on the
+// same host. File identities are local to a host, and may change when a file
+// system is remounted, as device numbers can; a cursor whose file is not
+// found is treated as referring to a file that is no longer part of the log.
+// A cursor is meaningful only to a Reader for the log it came from: given to
+// a Reader for another log, it too refers to no file of that log.
+//
+// Since a cursor may come from outside the process, a Reader does not trust
+// it. A cursor whose offset is not at the start of a line, as can happen for
+// a cursor that is stale or has been forged, is treated as referring to the
+// start of the next line, so that no partial line is ever returned. Reading
+// from a cursor only ever reads the files of the Reader's log.
+//
+// Only cursors returned by a Reader, or decoded from them, carry the device,
+// birth time and fingerprint; a Cursor created from File and Offset alone
+// matches any file with that inode. Cursors are comparable, but a cursor
+// returned before a file's first line was complete has no fingerprint and so
+// differs from one for the same position returned later.
 type Cursor struct {
 	// File is the inode, or file index on Windows, of the file.
 	File uint64
