@@ -126,19 +126,30 @@ type openState struct {
 
 func (s *scanner) open(ctx context.Context, path string, waitDuration time.Duration) bool {
 	if waitDuration == 0 {
-		s.file, s.err = os.Open(path)
+		s.file, s.err = openDir(path)
 		return s.err == nil
 	}
 	return s.openTimed(ctx, path, waitDuration)
 }
 
 func (s *scanner) openTimed(ctx context.Context, path string, waitDuration time.Duration) bool {
-	ch := make(chan openState, 1)
+	ch := make(chan openState)
+	done := make(chan struct{})
+	defer close(done)
 	start := time.Now()
 	go func() {
-		// This will leak a goroutine if os.Open hangs.
-		f, err := os.Open(path)
-		ch <- openState{file: f, err: err}
+		// openDir uses O_NONBLOCK|O_DIRECTORY on Unix so FIFOs fail immediately;
+		// if the underlying kernel syscall still blocks (e.g. a hung NFS mount),
+		// this goroutine cannot be aborted until it returns, at which point any
+		// opened file is closed via done.
+		f, err := openDir(path)
+		select {
+		case ch <- openState{file: f, err: err}:
+		case <-done:
+			if f != nil {
+				_ = f.Close()
+			}
+		}
 	}()
 	after := time.NewTimer(waitDuration)
 	select {
