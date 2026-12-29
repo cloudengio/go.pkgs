@@ -184,6 +184,13 @@ held until unlock is called or the process exits (including on crash),
 so it never goes stale.
 
 
+```go
+func (mu *Mutex) TryRLock() (unlock func(), ok bool, err error)
+```
+TryRLock is like RLock but returns a nil unlock, false, and a nil error
+when the lock would block. The lock file must already exist.
+
+
 
 
 

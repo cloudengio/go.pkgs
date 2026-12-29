@@ -2,7 +2,7 @@
 // Use of this source code is governed by the Apache-2.0
 // license that can be found in the LICENSE file.
 
-//go:build unix
+//go:build unix || windows
 
 package lockedfile_test
 
@@ -98,6 +98,34 @@ func TestMutexTryLockNonBlocking(t *testing.T) {
 	}
 }
 
+func TestMutexTryRLockMissingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing.lock")
+	mu := lockedfile.MutexAt(path)
+	if unlock, ok, err := mu.TryRLock(); unlock != nil || ok || !os.IsNotExist(err) {
+		t.Fatalf("TryRLock missing file: unlock present=%v, ok=%v, err=%v", unlock != nil, ok, err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("TryRLock created the lock file: %v", err)
+	}
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unlock, ok, err := mu.TryRLock()
+	if err != nil || !ok || unlock == nil {
+		t.Fatalf("TryRLock after creating file: ok=%v, err=%v", ok, err)
+	}
+	defer unlock()
+	if second, ok, err := mu.TryRLock(); second != nil || ok || err != nil {
+		t.Fatalf("TryRLock held mutex: unlock present=%v, ok=%v, err=%v", second != nil, ok, err)
+	}
+	if write, ok, err := lockedfile.TryEdit(path); write != nil || ok || err != nil {
+		if write != nil {
+			_ = write.Close()
+		}
+		t.Fatalf("TryEdit while read locked: ok=%v, err=%v", ok, err)
+	}
+}
+
 // lockHelperEnv, when set, turns the test binary into a helper that acquires the
 // named lock, signals readiness by creating <lock>.ready, and holds it until its
 // stdin is closed.
@@ -159,14 +187,27 @@ func TestTryLockCrossProcess(t *testing.T) {
 		t.Fatalf("parent TryEdit: ok=%v err=%v, want ok=false err=nil", ok, err)
 	}
 
+	mu := lockedfile.MutexAt(path)
+	if unlock, ok, err := mu.TryRLock(); unlock != nil || ok || err != nil {
+		if unlock != nil {
+			unlock()
+		}
+		t.Fatalf("parent TryRLock: ok=%v err=%v, want ok=false err=nil", ok, err)
+	}
+
 	// Release the child, then the lock must be acquirable.
 	_ = stdin.Close()
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("child exited with error: %v", err)
 	}
+	unlock, ok, err := mu.TryRLock()
+	if err != nil || !ok || unlock == nil {
+		t.Fatalf("TryRLock after child exit: ok=%v err=%v", ok, err)
+	}
+	unlock()
 	f, ok, err := lockedfile.TryEdit(path)
 	if err != nil || !ok {
-		t.Fatalf("TryEdit after child exit: ok=%v err=%v", ok, err)
+		t.Fatalf("TryEdit after releasing the reader: ok=%v err=%v", ok, err)
 	}
 	_ = f.Close()
 }
