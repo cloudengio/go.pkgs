@@ -74,7 +74,8 @@ Keys returns a sorted list of all registered keys.
 ```go
 func (r *T[T]) Register(key string, factory New[T])
 ```
-Register registers a new factory function for the given key.
+Register registers a factory function for the given key, replacing any
+previously registered factory for that key.
 
 
 

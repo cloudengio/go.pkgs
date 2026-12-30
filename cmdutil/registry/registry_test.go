@@ -5,6 +5,7 @@
 package registry_test
 
 import (
+	"context"
 	"slices"
 	"testing"
 
@@ -71,5 +72,56 @@ func TestKeys(t *testing.T) {
 	// The 'slices' package may need to be imported in the test file.
 	if !slices.Equal(keys, expected) {
 		t.Errorf("got %v, want %v", keys, expected)
+	}
+}
+
+func TestRegisterDuplicateOverrides(t *testing.T) {
+	r := &registry.T[string]{}
+	first := func(context.Context, ...any) (string, error) { return "first", nil }
+	second := func(context.Context, ...any) (string, error) { return "second", nil }
+	r.Register("dup", first)
+	r.Register("dup", second)
+
+	fn := r.Get("dup")
+	if fn == nil {
+		t.Fatal("expected factory to remain registered")
+	}
+	got, err := fn(t.Context())
+	if err != nil || got != "second" {
+		t.Fatalf("got %q, %v; want %q, nil", got, err, "second")
+	}
+	if keys := r.Keys(); !slices.Equal(keys, []string{"dup"}) {
+		t.Fatalf("Keys() = %v, want [dup]", keys)
+	}
+}
+
+func TestGetCloneAndScheme(t *testing.T) {
+	r := &registry.T[int]{}
+	if r.Get("missing") != nil {
+		t.Error("expected nil for unregistered key")
+	}
+	r.Register("a", func(context.Context, ...any) (int, error) { return 1, nil })
+
+	clone := r.Clone()
+	clone.Register("b", func(context.Context, ...any) (int, error) { return 2, nil })
+	if r.Get("b") != nil {
+		t.Error("registering on clone mutated original")
+	}
+	if v, err := clone.Get("a")(t.Context()); err != nil || v != 1 {
+		t.Errorf("clone.Get(a) = %v, %v", v, err)
+	}
+
+	for _, tc := range []struct {
+		path, want string
+	}{
+		{"s3://bucket/key", "s3"},
+		{"S3://bucket/key", "s3"},
+		{"/local/path", "file"},
+		{"relative/path", "file"},
+		{`c:\win\path`, "c"},
+	} {
+		if got := registry.Scheme(tc.path); got != tc.want {
+			t.Errorf("Scheme(%q) = %q, want %q", tc.path, got, tc.want)
+		}
 	}
 }
