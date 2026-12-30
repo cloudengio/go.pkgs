@@ -143,15 +143,9 @@ func TestStreamingDownloader_PartialRead(t *testing.T) {
 	}
 }
 
-/*
- * IMPORTANTE NOTE: the degree of concurrency determines the number of
- * out-of-order blocks that can be handled, if the concurrency is less than
- * the number of out-of-order blocks, the test can deadlock.
- *
- * The correct fix is to change the downloader to use a pool of goroutines
- * and to buffer the out-of-order blocks, but for now we just set concurrency
- * to match the test.
- */
+// TestStreamingDownloader_OutOfOrderBlocks verifies out-of-order block
+// buffering. setOrder uses a synchronous barrier holding block 0 until block 3
+// is requested, so concurrency must be >= 4 for all 4 blocks to be in flight.
 func TestStreamingDownloader_OutOfOrderBlocks(t *testing.T) {
 	content := []byte("abcdefgh")
 	blockSize := 2
@@ -185,6 +179,51 @@ func TestStreamingDownloader_OutOfOrderBlocks(t *testing.T) {
 	}
 	if st.OutOfOrder == 0 {
 		t.Error("expected OutOfOrder > 0, got 0")
+	}
+}
+
+type delayedBlockReader struct {
+	data      []byte
+	blockSize int
+	delay     time.Duration
+}
+
+func (r *delayedBlockReader) Name() string { return "delayed" }
+func (r *delayedBlockReader) ContentLengthAndBlockSize() (int64, int) {
+	return int64(len(r.data)), r.blockSize
+}
+func (r *delayedBlockReader) Digest() digests.Hash { return digests.Hash{} }
+func (r *delayedBlockReader) GetReader(_ context.Context, from, to int64) (io.ReadCloser, largefile.RetryResponse, error) {
+	if from == 0 {
+		time.Sleep(r.delay)
+	}
+	return io.NopCloser(bytes.NewReader(r.data[from : to+1])), nil, nil
+}
+
+// TestStreamingDownloader_OutOfOrderConcurrencyLessThanWindow verifies that
+// out-of-order blocks are buffered up to the window size even when concurrency
+// is smaller than the number of out-of-order blocks.
+func TestStreamingDownloader_OutOfOrderConcurrencyLessThanWindow(t *testing.T) {
+	content := []byte("0123456789abcdef")
+	reader := &delayedBlockReader{data: content, blockSize: 2, delay: 30 * time.Millisecond}
+	dl := largefile.NewStreamingDownloader(reader,
+		largefile.WithDownloadConcurrency(2),
+		largefile.WithDownloadWindow(8),
+	)
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := dl.Run(context.Background())
+		errCh <- err
+	}()
+	got, err := io.ReadAll(dl.Reader())
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	if err := <-errCh; err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !bytes.Equal(got, content) {
+		t.Errorf("got %q, want %q", got, content)
 	}
 }
 
