@@ -363,8 +363,9 @@ resolved path.
 func Register[T Permission](r *Registry, key string, factory registry.New[T])
 ```
 Register adapts a factory returning concrete type T (constrained to
-implement Permission) and registers it into r under key. It panics if key is
-a reserved built-in function name (use or env_*).
+implement Permission) and registers it into r under key, replacing any
+factory already registered for key. It panics if key is a reserved built-in
+function name (use or env_*).
 
 ### Func VerifyEssentialFuncs
 ```go

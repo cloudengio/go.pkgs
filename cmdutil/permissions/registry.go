@@ -35,8 +35,9 @@ func DefaultRegistry() *Registry {
 }
 
 // Register adapts a factory returning concrete type T (constrained to
-// implement Permission) and registers it into r under key. It panics if key
-// is a reserved built-in function name (use or env_*).
+// implement Permission) and registers it into r under key, replacing any
+// factory already registered for key. It panics if key is a reserved built-in
+// function name (use or env_*).
 func Register[T Permission](r *Registry, key string, factory registry.New[T]) {
 	if isReserved(key) {
 		panic(fmt.Sprintf("permissions: cannot register reserved function %q", key))

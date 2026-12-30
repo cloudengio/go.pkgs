@@ -28,10 +28,17 @@ type T[T any] struct {
 	items []item[T]
 }
 
-// Register registers a new factory function for the given key.
+// Register registers a factory function for the given key, replacing any
+// previously registered factory for that key.
 func (r *T[T]) Register(key string, factory New[T]) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	for i := range r.items {
+		if r.items[i].key == key {
+			r.items[i].factory = factory
+			return
+		}
+	}
 	r.items = append(r.items, item[T]{key: key, factory: factory})
 }
 
