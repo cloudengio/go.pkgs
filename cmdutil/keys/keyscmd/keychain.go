@@ -29,7 +29,7 @@ func DefaultKeychainRegistry() *KeychainRegistry {
 }
 
 // RegisterKeychain registers a keychain factory under key in the built-in
-// keychain registry.
+// keychain registry, replacing any factory already registered for key.
 func RegisterKeychain(key string, factory KeychainFactory) {
 	defaultKeychainRegistry.Register(key, factory)
 }

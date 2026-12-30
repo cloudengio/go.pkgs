@@ -95,6 +95,18 @@ func TestRegisterDuplicateOverrides(t *testing.T) {
 	}
 }
 
+func TestRegisterOverrideOnClone(t *testing.T) {
+	r := &registry.T[string]{}
+	r.Register("a", func(context.Context, ...any) (string, error) { return "orig", nil })
+	clone := r.Clone()
+	clone.Register("a", func(context.Context, ...any) (string, error) { return "clone", nil })
+	for reg, want := range map[*registry.T[string]]string{r: "orig", clone: "clone"} {
+		if got, err := reg.Get("a")(t.Context()); err != nil || got != want {
+			t.Errorf("got %q, %v; want %q", got, err, want)
+		}
+	}
+}
+
 func TestGetCloneAndScheme(t *testing.T) {
 	r := &registry.T[int]{}
 	if r.Get("missing") != nil {
