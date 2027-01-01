@@ -8,7 +8,7 @@ require (
 	cloudeng.io/file v0.0.0-20261217172529-15308d7c549f
 	cloudeng.io/logging v0.0.0-20261217172529-15308d7c549f
 	cloudeng.io/sync v0.0.14-0.20261211200254-402a023bdfa8
-	golang.org/x/crypto v0.61.0
+	golang.org/x/crypto v0.62.0
 	golang.org/x/sys v0.51.0
 )
 
